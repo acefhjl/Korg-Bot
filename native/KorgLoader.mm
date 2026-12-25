@@ -517,7 +517,16 @@ static NSString *diagnostics() {
 }
 // Shows a start-up error with a way to copy it. Main thread only; does nothing until the diagnostics window exists.
 static void showFatal(UIViewController *presenter) {
-  if (!presenter || presenter.presentedViewController) return;
+  if (!presenter) return;
+  if (presenter.presentedViewController) {
+    // The diagnostics alert is open: come back once it is closed, but only while there is something to show.
+    [diagnosticLock lock];
+    BOOL waiting = pendingFatal != nil;
+    [diagnosticLock unlock];
+    if (waiting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                                ^{ showFatal(presenter); });
+    return;
+  }
   [diagnosticLock lock];
   NSString *message = pendingFatal;
   pendingFatal = nil;
