@@ -525,9 +525,12 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     const config = settingsModule.SETTING_RENDERER_CONFIG;
     assert.equal(K.ui.status().settings.row, true, "the Korg row was registered");
     assert.equal(config.ACCOUNT, accountRow, "Discord's own rows are unchanged");
-    assert.equal(config.KORG_SETTINGS.type, "pressable");
-    assert.equal(config.KORG_SETTINGS.title(), "Korg");
-    assert.equal(config.KORG_SETTINGS.withArrow, true);
+    // Discord turns every route row into a page of its settings navigator, named by `screen.route`.
+    assert.equal(config.KORG_SETTINGS.type, "route");
+    assert.equal(config.KORG_SETTINGS.useTitle(), "Korg");
+    assert.equal(config.KORG_SETTINGS.parent, null);
+    assert.equal(config.KORG_SETTINGS.screen.route, "KORG_SETTINGS");
+    assert.deepEqual(Object.keys(config), ["ACCOUNT", "KORG_SETTINGS"], "Korg adds exactly one row");
     // The root settings list is the one that names Discord's ACCOUNT row.
     const sections = [
         { label: "Account", title: "Account", settings: ["ACCOUNT"] },
@@ -543,17 +546,47 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     const pluginPage = [{ label: "Plugin", title: "Plugin", settings: ["SOMETHING_ELSE"] }];
     listModule.createList({ sections: pluginPage });
     assert.equal(pluginPage.length, 1, "a non-root settings list is not modified");
-    // Pressing Discord's Korg row opens Korg's own settings sheet.
+    // The page draws Korg's settings itself; nothing is presented on top of Discord's own screens.
     host.publishAll(context);
+    const Page = config.KORG_SETTINGS.screen.getComponent();
+    const page = Page({});
+    const contents = page.props.children.props.children;
+    const drawn = contents.type(contents.props);
+    const labels = [];
+    (function visit(node) {
+        if (Array.isArray(node)) { node.forEach(visit); return; }
+        if (typeof node === "string") { labels.push(node); return; }
+        if (!node || !node.props) return;
+        if (node.props.title) labels.push(node.props.title);
+        visit(node.props.children);
+    })(drawn);
+    assert.ok(labels.includes("Install (disabled by default)"), "the page shows the plugin installer");
+    assert.ok(labels.includes("ember"), "the page shows the palettes");
+    // A page that cannot be drawn says so instead of leaving an empty screen.
+    const guard = new page.props.children.type(page.props.children.props);
+    guard.state = { failed: true };
+    assert.match(String(guard.render().props.children), /could not be drawn/);
+    assert.match(K.ui.status().settings.note, /row/);
+});
+
+test("the overlay leaves Discord's tab bar free, and React naming the wrapper in an error stack is not a Korg error", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    host.publishAll(context);
+    assert.equal(K.ui.status().reason, null, "the waiting note is cleared as soon as every host module was found");
     host.AppRegistry.registerComponent("Root", () => function Root() {});
     const wrapped = host.AppRegistry.runApplication("Root", {});
+    const before = K.errors.length;
+    // React calls a function component with no props to find its name for a component stack.
+    assert.equal(wrapped.type(), null);
+    assert.equal(K.errors.length, before);
+    assert.equal(K.ui.status().overlayError, "");
     const overlay = wrapped.type(wrapped.props).props.children[1].props.children;
-    const rendered = overlay.type(overlay.props);
-    const sheet = rendered.props.children[1];
-    assert.equal(sheet.type(sheet.props).props.visible, false, "the settings sheet starts closed");
-    config.KORG_SETTINGS.onPress();
-    assert.equal(sheet.type(sheet.props).props.visible, true, "Discord's Korg row opens Korg settings");
-    assert.match(K.ui.status().settings.note, /row/);
+    // The tab bar is 49 points plus a 34 point home indicator; the control must sit entirely above it.
+    assert.ok(overlay.type(overlay.props).props.style.bottom >= 100);
 });
 
 test("attaching costs nothing per module, and the registry global is captured when it is assigned", async () => {

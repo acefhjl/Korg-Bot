@@ -11,7 +11,7 @@ name: Package Korg IPA
 
 on:
   push:
-    branches: [main, 'maipa-g/**']
+    branches: [main, 'maipa-g/**', 'claude/**']
   workflow_dispatch:
     inputs:
       ipa_release_tag:

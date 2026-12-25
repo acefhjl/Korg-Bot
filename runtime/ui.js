@@ -53,8 +53,10 @@
 
     // ---- Discord's own settings screen ------------------------------------------------------------------------------
     // Discord's settings are data driven: SETTING_RENDERER_CONFIG maps a key to what a row does, and `createList` builds
-    // the sections that name those keys. Korg adds one pressable row and one section, so its settings open from the
-    // place a user looks for settings instead of only from the floating control.
+    // the sections that name those keys. Korg adds one route row and one section, so its settings open from the
+    // place a user looks for settings instead of only from the floating control. It is a route, not a pressable that shows
+    // a Modal: Discord pushes it on its own settings stack like any other page, whereas a Modal owned by the app's root
+    // cannot be presented by iOS while Discord is itself presenting something from that root.
     const SETTINGS_ROW = "KORG_SETTINGS";
     const SETTINGS_SECTION = "Korg";
     let settingsConfigModule;
@@ -67,10 +69,11 @@
         settingsEntry.note = note;
         report();
     }
-    // One pressable row. Discord reads `title` and `useTitle` when it draws the list.
+    // Discord reads `useTitle` when it draws the row and names the page, `parent` when it searches, and
+    // `screen` when it builds the settings navigator (every route row becomes a page there).
     function settingsRow() {
         const title = () => "Korg";
-        return { type: "pressable", title, useTitle: title, withArrow: true, onPress: () => open() };
+        return { type: "route", title, useTitle: title, parent: null, screen: { route: SETTINGS_ROW, getComponent: () => SettingsPage } };
     }
     // The config Discord sees is always the same object, updated in place: a plugin that wraps
     // SETTING_RENDERER_CONFIG itself keeps a reference and spreads it on every read, so later rows must land in it.
@@ -84,15 +87,6 @@
                 Object.keys(live).forEach(key => { delete live[key]; });
                 Object.assign(live, original);
                 live[SETTINGS_ROW] = settingsRow();
-                // Also inject ROUTE and custom screens if Discord expects them
-                live["RAIN_CUSTOM_PAGE"] = {
-                    type: "route",
-                    useTitle: () => "Korg",
-                    screen: {
-                        route: "RAIN_CUSTOM_PAGE",
-                        getComponent: () => Settings
-                    }
-                };
             } catch (error) { noteSettings(`settings row failed: ${String(error && error.message || error)}`); }
         }
         rebuild();
@@ -274,7 +268,8 @@
     }
     function close() { if (!state.busy) update({ visible: false, settingsId: null }); }
     function open() { update({ visible: true }); }
-    function Settings() {
+    // The settings themselves, shared by the page inside Discord's settings and the sheet the K control opens.
+    function SettingsContent() {
         const render = useState();
         subscribeRender(render);
         const current = state;
@@ -315,10 +310,29 @@
             React.createElement(Native.Text, { style: { color: palette.text, fontSize: 17, fontWeight: "600", marginTop: 18 } }, "Korg appearance"),
             React.createElement(Text, { muted: true }, "These colors apply to Korg's controls and settings."),
             ...Object.keys(K.themes.palettes).map(name => React.createElement(Button, { key: name, title: `${name === current.theme ? "• " : ""}${name}`, onPress: () => perform(() => K.themes.select(name)) })));
-        const panel = React.createElement(Native.SafeAreaView || View, { style: { flex: 1, padding: 18, backgroundColor: palette.background } },
-            content, React.createElement(Button, { title: "Close", onPress: close }));
-        if (Native.Modal) return React.createElement(Native.Modal, { visible: current.visible, animationType: "slide", onRequestClose: close }, panel);
-        return current.visible ? React.createElement(View, { style: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } }, panel) : null;
+        return content;
+    }
+    function Settings() {
+        const render = useState();
+        subscribeRender(render);
+        const palette = colors();
+        const View = Native.View;
+        const panel = React.createElement(Native.SafeAreaView || View, { style: { flex: 1, backgroundColor: palette.background } },
+            React.createElement(View, { style: { flex: 1, padding: 18 } },
+                React.createElement(View, { style: { flex: 1 } }, React.createElement(SettingsContent)),
+                React.createElement(Button, { title: "Close", onPress: close })));
+        if (Native.Modal) return React.createElement(Native.Modal, { visible: state.visible, animationType: "slide", onRequestClose: close }, panel);
+        return state.visible ? React.createElement(View, { style: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } }, panel) : null;
+    }
+    // The page Discord's settings navigator shows. Discord draws the header and the back button.
+    function SettingsPage() {
+        const render = useState();
+        subscribeRender(render);
+        const Guard = getBoundary();
+        const content = React.createElement(SettingsContent);
+        const failed = React.createElement(Text, null, "Korg's settings could not be drawn. The Korg diagnostics button has the details.");
+        return React.createElement(Native.View, { style: { flex: 1, padding: 18, backgroundColor: colors().background } },
+            Guard ? React.createElement(Guard, { fallback: failed }, content) : content);
     }
     // ---- The wrapper the app is rendered inside ---------------------------------------------------------------------
     // AppRegistry reads its wrapper provider every time an app starts, so installing ours works whether Discord has
@@ -334,21 +348,27 @@
                 K.reportError("Korg overlay render error", error);
                 report();
             }
-            render() { return this.state.failed ? null : this.props.children; }
+            render() { return this.state.failed ? this.props.fallback || null : this.props.children; }
         }
         return (boundary = KorgBoundary);
     }
+    // High enough to clear Discord's tab bar and message box: lower down, the control covers the tab that leads to settings.
+    const CONTROL_BOTTOM = 150;
     function Overlay() {
         const render = useState();
         subscribeRender(render);
         React.useEffect(() => { if (!hostState.mounted) { hostState.mounted = true; report(); } }, []);
         hostState.renders += 1;
         if (hostState.phase !== "rendered") { hostState.phase = "rendered"; report(); hostReady(); }
-        return React.createElement(Native.View, { pointerEvents: "box-none", style: { position: "absolute", top: 0, right: 12, bottom: 24, alignItems: "flex-end", justifyContent: "flex-end" } },
+        return React.createElement(Native.View, { pointerEvents: "box-none", style: { position: "absolute", top: 0, right: 12, bottom: CONTROL_BOTTOM, alignItems: "flex-end", justifyContent: "flex-end" } },
             React.createElement(Button, { title: "K", onPress: open }),
             React.createElement(Settings));
     }
-    function KorgWrapper(props) {
+    function KorgWrapper(given) {
+        // To name components in an error's stack, React calls them with no props at all. That is not a render, and must
+        // not be reported as a Korg failure on top of the real one.
+        if (!given) return null;
+        const props = given;
         if (!React || !Native) resolveHost();
         // Without React there is nothing to draw with: show the app untouched rather than a blank screen.
         if (!React || !Native || !K.plugins || !K.themes) return props.children === undefined ? null : props.children;
@@ -461,7 +481,7 @@
     function onCapture(value) {
         if (capturing) return;
         capturing = true;
-        try { considerSettings(value); if (!React || !Native || !registry) { considerExports(value); if (registry && !providerInstalled) progress(); } }
+        try { considerSettings(value); if (!React || !Native || !registry) { const known = [React, Native, registry].filter(Boolean).length; considerExports(value); if ([React, Native, registry].filter(Boolean).length !== known) progress(); } }
         catch (error) { K.log.warn("Korg could not inspect a module", error); }
         finally { capturing = false; }
         if (React && Native && registry) { /* nothing more to look for */ } else startHeartbeat();

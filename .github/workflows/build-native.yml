@@ -2,7 +2,7 @@ name: Build Korg loader
 
 on:
   push:
-    branches: [main, 'maipa-g/**']
+    branches: [main, 'maipa-g/**', 'claude/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
