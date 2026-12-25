@@ -46,6 +46,8 @@ Korg uses independently named stand-ins with the same binary shapes: a buffer in
 
 A JavaScript exception thrown out of `evaluateJavaScript` is a `facebook::jsi::JSError`, a `std::exception` whose `what()` is the message plus the JavaScript stack. The loader catches it and records the full text. Before each call into the runtime it writes `KorgOriginalInFlight` to `NSUserDefaults` and clears it afterwards. If the app dies in between, the next launch skips Korg once, says why under **Previous launch**, and clears the flag so the launch after that tries again.
 
+React Native reports an uncaught JavaScript error through `-[RCTExceptionsManager reportFatal:stack:exceptionId:extraDataAsJSON:]`, which ends the process in a release build. The loader replaces that method after checking its signature. For the first 60 seconds it saves the message and stack in `KorgOriginalStartupFatal`, shows them, and does not call the original; the next launch skips Korg once. After that the original runs as before.
+
 ## JavaScript-to-native reporting
 
 Before the bootstrap runs, the loader installs one native function, `globalThis.__korgNativeReport(string)`, created with `createFunctionFromHostFunction`. The bootstrap moves it into the frozen `__KORG_NATIVE__.report` and deletes the global. It runs on the JavaScript thread, accepts only string arguments, never throws into the engine, and hands text to the diagnostics store. Korg's runtime uses it for:

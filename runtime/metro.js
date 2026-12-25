@@ -18,6 +18,12 @@
     // different module that happens to export the same names, so the identified ones win.
     const preferred = {};
     const looksLikeExports = value => value !== null && (typeof value === "object" || typeof value === "function");
+    // React Native's native modules are engine host objects. One answers "yes" for every property name, also through
+    // the prototype chain, so a lookup by property names would take it for React, react-native, or anything else.
+    const ABSENT = "__korg_absent__";
+    function claimsEverything(value) {
+        try { return ABSENT in Object(value); } catch { return true; }
+    }
 
     function record(value) {
         if (!looksLikeExports(value)) return value;
@@ -175,7 +181,7 @@
     }
     function findByProps(...properties) {
         const props = properties.length === 1 && Array.isArray(properties[0]) ? properties[0] : properties;
-        return find(value => props.every(key => key in Object(value)));
+        return find(value => !claimsEverything(value) && props.every(key => key in Object(value)));
     }
     function findByName(name, defaultExport = true) {
         for (const value of getAll()) {
@@ -241,7 +247,7 @@
         return snapshot;
     };
     function prefer(name, value) { if (value) preferred[name] = value; }
-    K.metro = { status, install, refresh: getAll, getAll, find, findByProps, findByName, findByStoreName, common, subscribe, prefer, get lastError() { return lastError; } };
+    K.metro = { status, install, refresh: getAll, getAll, claimsEverything, find, findByProps, findByName, findByStoreName, common, subscribe, prefer, get lastError() { return lastError; } };
     install();
     K.reportStatus(true);
 })(globalThis.__KORG_INTERNAL__);

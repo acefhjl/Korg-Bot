@@ -374,7 +374,7 @@ function hostFixture() {
         useState: () => [0, () => { renders++; }],
         useEffect(callback) { const cleanup = callback(); if (cleanup) effects.push(cleanup); },
     };
-    const Native = Object.fromEntries(["View", "Text", "Switch", "Modal", "SafeAreaView", "ScrollView", "TextInput", "Pressable"].map(name => [name, ({ native: name })]));
+    const Native = Object.fromEntries(["View", "Text", "Switch", "Modal", "SafeAreaView", "ScrollView", "TextInput", "Pressable"].map(name => [name, ({ $$typeof: "react.component", native: name })]));
     // AppRegistry as React Native 0.86 ships it: a namespace of functions that read the wrapper provider whenever an
     // app starts, so a wrapper installed after registerComponent still applies.
     let wrapperProvider;
@@ -392,7 +392,7 @@ function hostFixture() {
     };
     // react-native's index: every export is a lazy getter, and none may be read until it is needed.
     const reactNative = {};
-    for (const [name, value] of Object.entries({ ...Native, AppRegistry })) Object.defineProperty(reactNative, name, { enumerable: true, get: () => value });
+    for (const [name, value] of Object.entries({ ...Native, AppRegistry })) Object.defineProperty(reactNative, name, { enumerable: true, configurable: true, get: () => value });
     function require(id) { return records.get(id)?.publicModule.exports; }
     require.getModules = () => records;
     function define(factory, id) {
@@ -485,6 +485,42 @@ test("full runtime loads a real URL plugin, uses its persisted settings, patches
     reload.K.storage.setBackend(disk);
     await reload.K.plugins.initialize();
     assert.equal(reload.K.plugins.list()[0].enabled, false);
+});
+
+test("a native module that answers to every name is never taken for React or react-native", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, window: {} }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    // What an engine host object looks like from JavaScript: every property exists and holds null.
+    const target = {};
+    const hostObject = new Proxy(target, {
+        has: () => true,
+        get: () => null,
+        getOwnPropertyDescriptor: () => ({ value: null, writable: true, enumerable: true, configurable: true }),
+    });
+    const wrapped = Object.create(hostObject);
+    host.publish(context, 1, { default: hostObject, wrapped });
+    assert.equal(K.ui.status().reactNative, false);
+    assert.equal(K.metro.findByProps("View", "Text", "AppRegistry"), undefined);
+    host.publishAll(context);
+    assert.equal(K.ui.status().attached, true);
+    assert.equal(K.metro.findByProps("View", "Text", "AppRegistry"), host.reactNative);
+});
+
+test("the app is shown untouched when react-native's View cannot be rendered", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, window: {} }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    Object.defineProperty(host.reactNative, "View", { configurable: true, enumerable: true, get: () => undefined });
+    host.publishAll(context);
+    host.AppRegistry.registerComponent("Root", () => function Root() {});
+    const wrapped = host.AppRegistry.runApplication("Root", {});
+    assert.equal(wrapped.type(wrapped.props), wrapped.props.children);
+    assert.match(K.ui.status().overlayError, /View is not a component/);
 });
 
 test("the wrapper works whichever host module loads first, and for an app registered before Korg attached", async () => {

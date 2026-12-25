@@ -157,8 +157,10 @@
     function ownKey(object, key) {
         try { return Object.getOwnPropertyDescriptor(object, key) !== undefined; } catch { return false; }
     }
+    // A native module (an engine host object) reports a descriptor for any name at all, so it would pass every check here.
+    const claimsEverything = value => ownKey(value, "__korg_absent__");
     const looksLikeReact = value => isObject(value) && ["createElement", "useState", "useEffect"].every(key => typeof ownValue(value, key) === "function");
-    const looksLikeNative = value => isObject(value) && ["AppRegistry", "View", "Text", "Pressable", "Modal"].every(key => ownKey(value, key));
+    const looksLikeNative = value => isObject(value) && !claimsEverything(value) && ["AppRegistry", "View", "Text", "Pressable", "Modal"].every(key => ownKey(value, key));
     const looksLikeRegistry = value => isObject(value) && ["registerComponent", "runApplication", "setWrapperComponentProvider"].every(key => typeof ownValue(value, key) === "function");
     function adoptReact(value) { React = value; hostState.react = true; if (K.metro && K.metro.prefer) K.metro.prefer("React", value); }
     function adoptNative(value) { Native = value; hostState.reactNative = true; if (K.metro && K.metro.prefer) K.metro.prefer("ReactNative", value); }
@@ -364,6 +366,14 @@
             React.createElement(Button, { title: "K", onPress: open }),
             React.createElement(Settings));
     }
+    // The wrapper's own View sits outside the error boundary, so a type React cannot render would take the app down.
+    function rootView() {
+        try {
+            const type = Native.View;
+            if (typeof type === "function" || (typeof type === "string" && type)) return type;
+            return isObject(type) && type.$$typeof !== undefined && type.$$typeof !== null ? type : undefined;
+        } catch { return undefined; }
+    }
     function KorgWrapper(given) {
         // To name components in an error's stack, React calls them with no props at all. That is not a render, and must
         // not be reported as a Korg failure on top of the real one.
@@ -372,12 +382,18 @@
         if (!React || !Native) resolveHost();
         // Without React there is nothing to draw with: show the app untouched rather than a blank screen.
         if (!React || !Native || !K.plugins || !K.themes) return props.children === undefined ? null : props.children;
+        const View = rootView();
+        if (!View) {
+            hostState.overlayError = "react-native's View is not a component";
+            report();
+            return props.children === undefined ? null : props.children;
+        }
         // renderApplication calls this wrapper with initialProps and children. Keep the original root intact; any
         // exception while rendering the optional Korg UI is contained so Discord still gets its normal screen.
         try {
             const Guard = getBoundary();
             const controls = React.createElement(Overlay, null);
-            return React.createElement(Native.View, { style: { flex: 1 } }, props.children,
+            return React.createElement(View, { style: { flex: 1 } }, props.children,
                 Guard ? React.createElement(Guard, null, controls) : controls);
         } catch (error) {
             hostState.overlayError = String(error && error.message || error).slice(0, 200);

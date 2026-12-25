@@ -325,6 +325,10 @@ static id activeObserver;
 static NSString *const kDiagnosticsKey = @"KorgOriginalDiagnostics";
 static NSString *const kErrorsKey = @"KorgOriginalJSErrors";
 static NSString *const kInFlightKey = @"KorgOriginalInFlight";
+// A fatal JavaScript error seen while the app was opening: {"text": ..., "korg": whether Korg was running}.
+static NSString *const kFatalKey = @"KorgOriginalStartupFatal";
+static NSString *pendingFatal;  // guarded by diagnosticLock; shown once by the diagnostics window
+static NSTimeInterval launchedAt;
 
 static void persist() {
   NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -495,7 +499,7 @@ static NSString *diagnostics() {
       @"Korg UI: a floating K control, plus a Korg row and section in Discord settings when Discord's settings modules are found (runtime status says which)\n\n"];
   NSDictionary *info = [NSBundle mainBundle].infoDictionary;
   [text appendFormat:@"app: Discord %@ (%@)\n", info[@"CFBundleShortVersionString"] ?: @"?", info[@"CFBundleVersion"] ?: @"?"];
-  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"hook", @"callbacks", @"layout", @"reporter", @"storage",
+  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage",
                           @"resource", @"evaluation", @"runtime", @"runtime status", @"last error"]) {
     id value = state[key];
     if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"])) continue;
@@ -510,6 +514,23 @@ static NSString *diagnostics() {
   if (!errors.count && state[@"runtime"]) [text appendString:@"(none reported by Korg's JavaScript)\n"];
   if (previousLaunch.length) [text appendFormat:@"\nPrevious launch:\n%@\n", previousLaunch];
   return text;
+}
+// Shows a start-up error with a way to copy it. Main thread only; does nothing until the diagnostics window exists.
+static void showFatal(UIViewController *presenter) {
+  if (!presenter || presenter.presentedViewController) return;
+  [diagnosticLock lock];
+  NSString *message = pendingFatal;
+  pendingFatal = nil;
+  [diagnosticLock unlock];
+  if (!message) return;
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Discord hit an error while opening"
+      message:clip(message, 900) preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Copy details" style:UIAlertActionStyleDefault
+      handler:^(UIAlertAction *action) {
+        [UIPasteboard generalPasteboard].string = [NSString stringWithFormat:@"%@\n\n%@", message, diagnostics()];
+      }]];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+  [presenter presentViewController:alert animated:YES completion:nil];
 }
 @interface KorgDiagnosticWindow : UIWindow
 @property(nonatomic, strong) UIButton *control;
@@ -561,7 +582,11 @@ static void showControl(unsigned attempt) {
         dispatch_get_main_queue(), ^{ showControl(attempt + 1); });
     return;
   }
-  if (diagnosticWindow.windowScene == scene) { diagnosticWindow.hidden = NO; return; }
+  if (diagnosticWindow.windowScene == scene) {
+    diagnosticWindow.hidden = NO;
+    showFatal(diagnosticWindow.rootViewController);
+    return;
+  }
   diagnosticWindow.hidden = YES;
   diagnosticWindow = [[KorgDiagnosticWindow alloc] initWithWindowScene:scene];
   diagnosticWindow.frame = scene.coordinateSpace.bounds;
@@ -581,6 +606,9 @@ static void showControl(unsigned attempt) {
   [controller.view addSubview:button];
   diagnosticWindow.hidden = NO;
   [controller.view setNeedsLayout];
+  // The window has to be on screen before it can present anything.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                 ^{ showFatal(controller); });
 }
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -672,10 +700,11 @@ void initialized(id host, SEL selector, id instance, void *runtime) {
   diagnosticState[@"callbacks"] = @([diagnosticState[@"callbacks"] unsignedLongLongValue] + 1);
   [diagnosticLock unlock];
   report(@"evaluation", @"Runtime callback received");
+  guardStartup();
   // Do not dispatch runtime work: this callback already owns the JS thread.
   // Install Metro setters before the host delegate can start its application.
   if (safeMode) {
-    report(@"evaluation", @"Skipped once: the previous launch ended while Korg was running (see Previous launch)");
+    report(@"evaluation", @"Skipped once because of the previous launch (see safe mode)");
   } else {
     try {
       @try {
@@ -736,6 +765,69 @@ bool install() {
   return true;
 }
 
+// ---- Fatal JavaScript errors while the app is opening ----------------------------------------------------------------
+// In a release build React Native turns an uncaught JavaScript error into an Objective-C exception that ends the
+// process, and the crash log does not contain the error's text. During start-up that leaves an app that closes on its
+// loading screen and says nothing. For the first minute the error is recorded and shown instead of ending the app, and
+// the next launch starts without Korg once. Later errors go to React Native as before.
+using ReportFatal = void (*)(id, SEL, id, id, double, id);
+std::atomic<ReportFatal> previousFatal{nullptr};
+constexpr NSTimeInterval kStartupSeconds = 60;
+
+NSString *describeStack(id stack) {
+  if (![stack isKindOfClass:[NSArray class]]) return @"";
+  NSMutableString *text = [NSMutableString string];
+  NSUInteger count = 0;
+  for (id frame in (NSArray *)stack) {
+    if (![frame isKindOfClass:[NSDictionary class]]) continue;
+    if (++count > 15) break;
+    [text appendFormat:@"\n  at %@ (%@:%@)", frame[@"methodName"] ?: @"?", frame[@"lineNumber"] ?: @"?", frame[@"column"] ?: @"?"];
+  }
+  return text;
+}
+
+void fatalReported(id manager, SEL selector, id message, id stack, double identifier, id extra) {
+  bool starting = [NSProcessInfo processInfo].systemUptime - launchedAt < kStartupSeconds;
+  @autoreleasepool {
+    NSString *text = [NSString stringWithFormat:@"%@%@", clip([message description] ?: @"(no message)", 2000), describeStack(stack)];
+    addJavaScriptError([@"Fatal: " stringByAppendingString:text]);
+    if (starting) {
+      NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+      // Only the first error matters: later ones are usually its consequences.
+      if (![defaults dictionaryForKey:kFatalKey]) {
+        [defaults setObject:@{@"text": clip(text, 3000), @"korg": @(!safeMode)} forKey:kFatalKey];
+        [defaults synchronize];
+        [diagnosticLock lock];
+        pendingFatal = [NSString stringWithFormat:@"%@\n\n%@", safeMode
+            ? @"Korg was turned off for this launch, so this error does not come from Korg's code."
+            : @"Korg was running. Close the app and open it again: it will start once without Korg.", text];
+        [diagnosticLock unlock];
+        dispatch_async(dispatch_get_main_queue(), ^{ showControl(0); });
+      }
+      return;
+    }
+  }
+  auto original = previousFatal.load(std::memory_order_acquire);
+  if (original) original(manager, selector, message, stack, identifier, extra);
+}
+
+void guardStartup() {
+  std::lock_guard<std::mutex> lock(installation);
+  if (previousFatal.load(std::memory_order_acquire)) return;
+  Class manager = objc_lookUpClass("RCTExceptionsManager");
+  SEL selector = sel_registerName("reportFatal:stack:exceptionId:extraDataAsJSON:");
+  Method method = manager ? class_getInstanceMethod(manager, selector) : nullptr;
+  if (!method) { report(@"start-up guard", @"Waiting for RCTExceptionsManager"); return; }
+  char *identifier = method_getNumberOfArguments(method) == 6 ? method_copyArgumentType(method, 4) : nullptr;
+  bool expected = identifier && std::strcmp(identifier, "d") == 0;
+  free(identifier);
+  if (!expected) { report(@"start-up guard", @"Refused: unexpected reportFatal signature"); return; }
+  // Store the original before replacing it: the replacement can run on another thread at once.
+  previousFatal.store(reinterpret_cast<ReportFatal>(method_getImplementation(method)), std::memory_order_release);
+  method_setImplementation(method, reinterpret_cast<IMP>(&fatalReported));
+  report(@"start-up guard", @"Installed");
+}
+
 void retry(unsigned attempt) {
   if (install()) return;
   if (attempt == 200) {
@@ -755,6 +847,7 @@ void imageAdded(const struct mach_header *, intptr_t) {
 __attribute__((constructor)) void start() {
   @autoreleasepool {
     diagnosticLock = [NSLock new];
+    launchedAt = [NSProcessInfo processInfo].systemUptime;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     // Summarize the previous launch before replacing its snapshot: a crash leaves its last words here.
     NSMutableString *earlier = [NSMutableString string];
@@ -770,14 +863,32 @@ __attribute__((constructor)) void start() {
       [earlier appendFormat:@"Error: %@\n", clip(old, 500)];
     }
     previousLaunch = [earlier copy];
-    safeMode = interrupted != nil;
-    if (safeMode) [defaults removeObjectForKey:kInFlightKey];
+    if (interrupted) [defaults removeObjectForKey:kInFlightKey];
+    // A start-up that ended in a fatal JavaScript error with Korg running is followed by one start without Korg.
+    NSDictionary *fatal = [defaults dictionaryForKey:kFatalKey];
+    [defaults removeObjectForKey:kFatalKey];
+    NSString *fatalText = [fatal[@"text"] isKindOfClass:[NSString class]] ? fatal[@"text"] : nil;
+    bool fatalWithKorg = fatalText && [fatal[@"korg"] isKindOfClass:[NSNumber class]] && [fatal[@"korg"] boolValue];
+    // Builds without the guard only left the error in the list; their snapshot has no guard entry.
+    if (!fatal && oldState && !oldState[@"start-up guard"]) {
+      for (NSString *old in oldErrors) {
+        if (![old isKindOfClass:[NSString class]] || ![old hasPrefix:@"Uncaught fatal error"]) continue;
+        fatalText = old;
+        fatalWithKorg = true;
+        break;
+      }
+    }
+    if (fatalWithKorg)
+      pendingFatal = [@"This is the error that stopped the last launch. Korg is turned off for this launch only.\n\n" stringByAppendingString:fatalText];
+    safeMode = interrupted != nil || fatalWithKorg;
     javaScriptErrors = [NSMutableArray new];
     // Replace the persisted snapshot: previous launches must not look current.
-    diagnosticState = [@{@"constructor": @"Loaded this session", @"identity": @"Checking",
+    diagnosticState = [@{@"constructor": @"Loaded this session", @"identity": @"Checking", @"start-up guard": @"Pending",
         @"hook": @"Pending", @"callbacks": @0, @"resource": @"Not requested", @"layout": @"Not checked",
         @"reporter": @"Not installed", @"storage": @"Not installed", @"evaluation": @"Not started", @"last error": @"None"} mutableCopy];
-    if (safeMode) diagnosticState[@"safe mode"] = [NSString stringWithFormat:@"Korg skipped this launch because the last one ended while it was %@", interrupted];
+    if (safeMode) diagnosticState[@"safe mode"] = interrupted
+        ? [NSString stringWithFormat:@"Korg skipped this launch because the last one ended while it was %@", interrupted]
+        : @"Korg skipped this launch because the last one hit a fatal JavaScript error while opening";
     report(@"constructor", @"Loaded this session");
     // Match the executable as well as the ID: IPA signers may change the ID.
     NSBundle *bundle = [NSBundle mainBundle];
@@ -794,6 +905,7 @@ __attribute__((constructor)) void start() {
       showControl(0);
     });
     install();
+    guardStartup();
     _dyld_register_func_for_add_image(&imageAdded);
     dispatch_async(dispatch_get_main_queue(), ^{ retry(0); });
   }

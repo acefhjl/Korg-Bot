@@ -161,7 +161,7 @@ jobs:
           # Not `gh release download`: that looks the tag up first, and a draft is not returned by
           # the by-tag lookup. Listing releases returns drafts (with contents: write), and the
           # asset is then fetched by id.
-          gh api "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq add > "$RUNNER_TEMP/releases.json"
           release_id="$(jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.tag_name == $tag)][0].id // empty' "$RUNNER_TEMP/releases.json")"
           if [ -z "$release_id" ]; then
             echo "No release with tag '$RELEASE_TAG' is visible to this run's token." >&2
@@ -274,7 +274,7 @@ jobs:
           test -n "$ipa"
           sha256sum "$ipa"
           find_release='[.[] | select(.tag_name == "Korg-353" and .draft)][0].id // empty'
-          release="$(gh api "repos/$GH_REPO/releases?per_page=100" --jq "$find_release")"
+          release="$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -r "add | $find_release")"
           if [ -z "$release" ]; then
             release="$(gh api "repos/$GH_REPO/releases" -f tag_name=Korg-353 -f name='Korg for Discord 353 (unsigned)' -F draft=true --jq .id)"
           fi

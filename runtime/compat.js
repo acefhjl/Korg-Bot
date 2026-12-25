@@ -32,7 +32,7 @@
             getAll: K.metro.getAll,
             common: K.metro.common,
             filters: {
-                byProps: (...props) => value => props.every(key => key in Object(value)),
+                byProps: (...props) => value => !K.metro.claimsEverything(value) && props.every(key => key in Object(value)),
                 byName: (name, defaultExport = true) => value => K.metro.findByName(name, defaultExport) === value,
                 byStoreName: name => value => K.metro.findByStoreName(name) === value,
             },
