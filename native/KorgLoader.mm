@@ -622,6 +622,7 @@ using Initialized = void (*)(id, SEL, id, void *);
 std::atomic<Initialized> previous{nullptr};
 std::atomic<bool> installed{false};
 std::mutex installation;
+void guardStartup();
 
 void *lookupSymbol(const char *name) { return dlsym(RTLD_DEFAULT, name); }
 
