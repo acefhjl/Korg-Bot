@@ -257,6 +257,10 @@ jobs:
     if: always() && (inputs.publish_run_id != '' || (needs.package.result == 'success' && needs.package.outputs.packaged == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Every run, from any branch, replaces the same release file, so only one may do it at a time.
+    concurrency:
+      group: korg-ipa-publish
+      cancel-in-progress: false
     steps:
       - name: Attach the .ipa to the Korg-353 draft release
         env:
@@ -274,8 +278,11 @@ jobs:
           if [ -z "$release" ]; then
             release="$(gh api "repos/$GH_REPO/releases" -f tag_name=Korg-353 -f name='Korg for Discord 353 (unsigned)' -F draft=true --jq .id)"
           fi
+          # Upload under a temporary name first, so a failed upload leaves the previous .ipa in place.
+          temporary="Korg-353-unsigned.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.tmp"
+          new="$(curl --fail --silent --show-error -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Content-Type: application/octet-stream' --data-binary "@$ipa" \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=$temporary" | jq -er .id)"
           old="$(gh api "repos/$GH_REPO/releases/$release/assets?per_page=100" --jq '.[] | select(.name == "Korg-353-unsigned.ipa") | .id')"
           for asset in $old; do gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"; done
-          curl --fail --silent --show-error -X POST -H "Authorization: Bearer $GH_TOKEN" \
-            -H 'Content-Type: application/octet-stream' --data-binary "@$ipa" \
-            "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=Korg-353-unsigned.ipa" | jq '{id, name, size, digest}'
+          gh api -X PATCH "repos/$GH_REPO/releases/assets/$new" -f name=Korg-353-unsigned.ipa --jq '{id, name, size, digest}'
