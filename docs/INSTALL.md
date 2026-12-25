@@ -67,7 +67,7 @@ How to run it: **Actions → Package Korg IPA → Run workflow**, then use one o
 - `ipa_url`: an HTTPS link to that file that the runner can download (your storage, signed URL, or a release you control). Add `ipa_sha256` to have a different file refused; or
 - `ipa_run_id` + `ipa_artifact_name`: point at a run of this repository whose artifact holds the IPA. The default artifact name is `discord-353-ipa`.
 
-The run always smoke-packages a synthetic Discord-353-shaped app first, then packages your file, verifies the result, and uploads **`Korg-unsigned-ipa`** with `Korg-353-unsigned.inspection.json` and the packager log. Output is unsigned.
+The run always smoke-packages a synthetic Discord-353-shaped app first, then packages your file, verifies the result, and uploads **`Korg-unsigned-ipa`** with `Korg-353-unsigned.inspection.json` and the packager log. Output is unsigned. The bare `Korg-353-unsigned.ipa` is also attached to the draft release `Korg-353`, because artifacts always download as a zip.
 
 ### Locally
 
