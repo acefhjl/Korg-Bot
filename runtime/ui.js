@@ -345,7 +345,15 @@
         const [path] = url.split(/[?#]/);
         const last = path.split("/").slice(3).pop();
         const folder = last !== undefined && !last.includes(".") && path === url;
-        return { url: folder && last ? `${url}/` : url, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
+        return { url: folder && last ? `${url}/` : url, given: folder && last ? url : null, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
+    }
+    async function addPlugin(source) {
+        try { return await K.plugins.install(source.url, { kind: source.kind }); }
+        catch (error) {
+            // No folder there after all: the link can be the plugin itself.
+            if (!source.given || !/\(HTTP \d/.test(String(error && error.message))) throw error;
+            try { return await K.plugins.install(source.given, { kind: "bundle" }); } catch { throw error; }
+        }
     }
     async function addFont(source) {
         if (!K.looks || source.kind !== "manifest" || source.url.split(/[?#]/)[0].endsWith("/")) return false;
@@ -362,7 +370,7 @@
         const theme = /(?:\/|\.js)$/i.test(path) || !K.discordThemes ? null : await K.discordThemes.install(source.url);
         if (theme) await K.discordThemes.select(theme.id);
         else if (await addFont(source)) return "Font added. Close Discord and open it again to see it.";
-        else await K.plugins.install(source.url, { kind: source.kind });
+        else await addPlugin(source);
         return theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch.";
     }
     // ---- Developer tools --------------------------------------------------------------------------------------------
@@ -421,15 +429,16 @@
     // ---- The community lists ----------------------------------------------------------------------------------------
     const PAGE = 30;
     function browse(kind) {
-        update({ catalog: { kind, items: null, error: null, query: "", shown: PAGE } });
-        const show = change => { if (state.catalog && state.catalog.kind === kind) update({ catalog: { ...state.catalog, ...change } }); };
+        const request = {};
+        update({ catalog: { kind, request, items: null, error: null, query: "", shown: PAGE } });
+        const show = change => { if (state.catalog && state.catalog.request === request) update({ catalog: { ...state.catalog, ...change } }); };
         const list = kind === "icons" ? K.looks.iconPacks() : kind === "fonts" ? Promise.resolve(K.looks.fonts()) : K.catalog.load(kind);
         list.then(items => show({ items }), error => show({ error: String(error && error.message || error) }));
     }
     function CatalogRow({ item, kind, installed }) {
         const palette = colors();
         const add = () => perform(async () => {
-            if (kind === "plugins") { const source = pluginSource(item.url); await K.plugins.install(source.url, { kind: source.kind }); return; }
+            if (kind === "plugins") { await addPlugin(pluginSource(item.url)); return; }
             const theme = await K.discordThemes.install(item.url);
             if (!theme) throw new Error("That link no longer holds a theme.");
             await K.discordThemes.select(theme.id);

@@ -112,6 +112,7 @@
         const result = await fetchText(url, MAX_SOURCE);
         // A link need not say what it leads to. A named JSON object is a manifest.
         if (kind === "bundle" && !isJsonObject(result.text)) {
+            if (/^\s*</.test(result.text)) throw new Error("That link leads to a web page, not a plugin");
             const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
             return { ...result, name, description: "", manifestUrl: null, manifest: { name } };
         }
@@ -191,7 +192,7 @@
         if (first.lookedInVain && error instanceof TypeError) {
             const second = await attempt(item, true);
             if (!second.error) return;
-            if (!second.used) error = new Error("This plugin needs parts of Discord that no longer exist", { cause: error });
+            error = second.used ? second.error : new Error("This plugin needs parts of Discord that no longer exist", { cause: error });
         }
         if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, first.error);
         throw error;

@@ -49,6 +49,7 @@
         fileSet = null;
         swapped = 0;
         loading = "";
+        testing = null;
         emit();
     }
     async function listFiles(pack) {
@@ -61,6 +62,7 @@
     let fileSet = null;
     let swapped = 0;
     let loading = "";
+    let testing = null;     // The pack the test picture belongs to.
     function transform(resolver) {
         if (!icons || K.recovery && K.recovery.active) return null;
         const asset = resolver && resolver.asset;
@@ -70,15 +72,18 @@
         if (!fileSet.has(file)) return null;
         const uri = `${icons.load}${file.split("/").map(encodeURIComponent).join("/")}${icons.suffix}.png`;
         swapped += 1;
-        if (!loading) { loading = "not tried yet"; Promise.resolve().then(() => tryPicture(uri)); }
+        if (!loading) { loading = "not tried yet"; const pack = testing = icons; Promise.resolve().then(() => tryPicture(uri, pack)); }
         return { uri, width: asset.width, height: asset.height, scale: 1 };
     }
     // Loads one swapped picture on purpose, so the diagnostics can tell a pack that isn't used from one that can't load.
-    async function tryPicture(uri) {
+    async function tryPicture(uri, pack) {
+        let result;
         try {
             const { Image } = K.metro.common.ReactNative;
-            loading = await Image.prefetch(uri) ? "loads" : "did not load";
-        } catch (error) { loading = `failed: ${String(error && error.message || error)}`; }
+            result = await Image.prefetch(uri) ? "loads" : "did not load";
+        } catch (error) { result = `failed: ${String(error && error.message || error)}`; }
+        if (testing !== pack) return;
+        loading = result;
         if (K.reportStatus) K.reportStatus();
     }
     const stop = K.metro.subscribe(exports => {
@@ -123,8 +128,14 @@
         const main = Object.fromEntries(Object.entries(data.main).filter(([name, url]) => /^[\w-]+$/.test(name) && typeof url === "string" && /^https:\/\//i.test(url)));
         return Object.keys(main).length ? { name: data.name.slice(0, 100), description: String(data.description || "").slice(0, 300), main } : null;
     }
-    async function download(url) {
-        const blob = await K.download(url, response => response.blob(), 60);
+    async function download(url, left) {
+        const check = size => { if (size > left) throw new Error("This font is too large"); };
+        const blob = await K.download(url, response => {
+            check(Number(response.headers && response.headers.get("content-length")) || 0);
+            return response.blob();
+        }, 60);
+        // The text made from it takes a third more memory than the file.
+        check(blob.size);
         const content = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result).split(",").pop());
@@ -152,9 +163,8 @@
         let size = 0;
         // One at a time, so a font with many large files is refused before it fills the phone's memory.
         for (const url of urls) {
-            const file = await download(url);
+            const file = await download(url, MAX_FONTS - size);
             size += file.size;
-            if (size > MAX_FONTS) throw new Error("This font is too large");
             contents.push(file.content);
         }
         // The loader reads this once per start: each file one time, and which of Discord's fonts it stands in for.

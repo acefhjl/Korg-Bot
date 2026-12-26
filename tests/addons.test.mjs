@@ -221,6 +221,12 @@ test("a font is saved once per file for the loader, and a failed download change
     await looks.selectFont(font);
     assert.deepEqual(JSON.parse(host.disk.get("korg.font:files")), { files: [Buffer.from("regular").toString("base64")], names: { "ggsans-Normal": 0, "ggsans-Medium": 0 } });
     await assert.rejects(looks.selectFont({ name: "Gone", main: { "ggsans-Normal": "https://example.test/gone.ttf" } }), /404/);
+    const { download } = host.K;
+    let made = 0;
+    host.K.download = async (_url, read) => read({ headers: { get: () => String(17 * 1024 * 1024) }, blob: async () => { made++; return {}; } });
+    await assert.rejects(looks.selectFont(font), /too large/);
+    assert.equal(made, 0, "a font that is too large is refused before it is read");
+    host.K.download = download;
     assert.equal(looks.status().font, "Mine");
     await looks.selectFont(null);
     assert.equal(host.disk.has("korg.font:files"), false);
@@ -472,4 +478,10 @@ test("built-in switches for replies, blocked people, typing, effects, vibration 
     friends.removeFriend("9");
     intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "9", type: 1 } });
     assert.equal(toasts.length, 1, "a friend you removed yourself needs no note");
+});
+
+test("a web page is not taken for a plugin", async () => {
+    const host = start({ responses: { "https://example.test/page": "<!doctype html><p>Hi</p>" } });
+    await assert.rejects(host.K.plugins.install("https://example.test/page", { kind: "bundle" }), /web page/);
+    assert.equal(host.K.plugins.list().length, 0);
 });
