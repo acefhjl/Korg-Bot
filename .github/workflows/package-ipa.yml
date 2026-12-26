@@ -11,7 +11,7 @@ name: Package Korg IPA
 
 on:
   push:
-    branches: [main, 'maipa-g/**']
+    branches: [main, 'maipa-g/**', 'claude/**']
   workflow_dispatch:
     inputs:
       ipa_release_tag:
@@ -38,6 +38,10 @@ on:
         description: 'Artifact name holding your IPA in that run'
         required: false
         default: 'discord-353-ipa'
+      publish_run_id:
+        description: 'Only publish: put the Korg IPA an earlier run of this workflow built on the draft release'
+        required: false
+        default: ''
   release:
     types: [published]
 
@@ -49,12 +53,15 @@ permissions:
   actions: read
 
 concurrency:
-  group: korg-ipa-${{ github.ref }}
+  group: korg-ipa-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   package:
+    if: inputs.publish_run_id == ''
     runs-on: macos-15
+    outputs:
+      packaged: ${{ steps.supplied.outputs.available }}
     timeout-minutes: 45
     steps:
       - name: Check out Korg
@@ -154,7 +161,7 @@ jobs:
           # Not `gh release download`: that looks the tag up first, and a draft is not returned by
           # the by-tag lookup. Listing releases returns drafts (with contents: write), and the
           # asset is then fetched by id.
-          gh api "repos/$GH_REPO/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq add > "$RUNNER_TEMP/releases.json"
           release_id="$(jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.tag_name == $tag)][0].id // empty' "$RUNNER_TEMP/releases.json")"
           if [ -z "$release_id" ]; then
             echo "No release with tag '$RELEASE_TAG' is visible to this run's token." >&2
@@ -242,3 +249,40 @@ jobs:
             .build/ipa/package-report.json
           if-no-files-found: error
           retention-days: 14
+
+  # Actions artifacts always download as a zip. A phone needs the .ipa itself, so it is also attached to a draft release
+  # (a draft is only visible to people with write access to this repository).
+  publish:
+    needs: package
+    if: always() && (inputs.publish_run_id != '' || (needs.package.result == 'success' && needs.package.outputs.packaged == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Every run, from any branch, replaces the same release file, so only one may do it at a time.
+    concurrency:
+      group: korg-ipa-publish
+      cancel-in-progress: false
+    steps:
+      - name: Attach the .ipa to the Korg-353 draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_RUN: ${{ inputs.publish_run_id || github.run_id }}
+        run: |
+          set -euo pipefail
+          gh run download "$SOURCE_RUN" --name Korg-unsigned-ipa --dir out
+          ipa="$(find out -name 'Korg-353-unsigned.ipa' -type f | head -n 1)"
+          test -n "$ipa"
+          sha256sum "$ipa"
+          find_release='[.[] | select(.tag_name == "Korg-353" and .draft)][0].id // empty'
+          release="$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -r "add | $find_release")"
+          if [ -z "$release" ]; then
+            release="$(gh api "repos/$GH_REPO/releases" -f tag_name=Korg-353 -f name='Korg for Discord 353 (unsigned)' -F draft=true --jq .id)"
+          fi
+          # Upload under a temporary name first, so a failed upload leaves the previous .ipa in place.
+          temporary="Korg-353-unsigned.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.tmp"
+          new="$(curl --fail --silent --show-error -X POST -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Content-Type: application/octet-stream' --data-binary "@$ipa" \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$release/assets?name=$temporary" | jq -er .id)"
+          old="$(gh api "repos/$GH_REPO/releases/$release/assets?per_page=100" --jq '.[] | select(.name == "Korg-353-unsigned.ipa") | .id')"
+          for asset in $old; do gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"; done
+          gh api -X PATCH "repos/$GH_REPO/releases/assets/$new" -f name=Korg-353-unsigned.ipa --jq '{id, name, size, digest}'

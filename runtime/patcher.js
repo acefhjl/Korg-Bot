@@ -23,6 +23,15 @@
             try { Object.defineProperty(to, key, Object.getOwnPropertyDescriptor(from, key)); } catch { /* A fixed property stays as the wrapper defined it. */ }
         }
     }
+    // A broken add-on must not break the Discord function it patched. Its error is recorded once per patch.
+    function report(patch, error) {
+        if (patch.reported) return;
+        patch.reported = true;
+        if (typeof K.reportError === "function") K.reportError(`Patch on ${String(patch.record.key)} by ${patch.owner}`, error);
+    }
+    function guarded(patch, callback) {
+        try { return callback(); } catch (error) { report(patch, error); return undefined; }
+    }
     // One layer of the patch chain. This must be a function, not loop-body code: Hermes shares one binding
     // across loop iterations, so closures made directly in the loop would all see the last patch.
     function layer(patch, next) {
@@ -32,13 +41,31 @@
             if (!patch.active) return next.apply(receiver, incoming);
             let args = incoming;
             if (patch.type === "before") {
-                const replacement = patch.callback(args, receiver);
+                const replacement = guarded(patch, () => patch.callback.call(receiver, args, receiver));
                 if (Array.isArray(replacement)) args = replacement;
                 return next.apply(receiver, args);
             }
-            if (patch.type === "instead") return patch.callback(args, (...replacementArgs) => next.apply(receiver, replacementArgs), receiver);
+            if (patch.type === "instead") {
+                let called = false;
+                let hostError;
+                let value;
+                const original = (...replacementArgs) => {
+                    called = true;
+                    hostError = undefined;
+                    try { value = next.apply(receiver, replacementArgs); } catch (error) { hostError = { error }; throw error; }
+                    return value;
+                };
+                try { return patch.callback.call(receiver, args, original, receiver); }
+                catch (error) {
+                    // The original's own errors pass through; a broken patch falls back to stock behavior.
+                    if (hostError && hostError.error === error) throw error;
+                    report(patch, error);
+                    if (hostError) throw hostError.error;
+                    return called ? value : next.apply(receiver, args);
+                }
+            }
             const result = next.apply(receiver, args);
-            const replacement = patch.callback(args, result, receiver);
+            const replacement = guarded(patch, () => patch.callback.call(receiver, args, result, receiver));
             return replacement === undefined ? result : replacement;
         };
     }
@@ -67,7 +94,7 @@
         function add(type, method, object, callback) {
             if (!object || typeof callback !== "function") throw new TypeError("A patch needs a target and callback");
             const record = methodRecord(object, method);
-            const patch = { type, callback, active: true, order: sequence++, record };
+            const patch = { type, callback, owner: scope.owner, active: true, order: sequence++, record };
             record.patches.push(patch);
             owned.add(patch);
             try { rebuild(record); }

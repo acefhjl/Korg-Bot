@@ -2,6 +2,8 @@
     "use strict";
 
     const palettes = Object.freeze({
+        // Discord's dark settings screen, so Korg's page matches the ones around it.
+        discord: { background: "#242429", surface: "#2E2E33", text: "#FFFFFF", muted: "#A0A0A8", accent: "#5865F2", border: "#3A3A40" },
         graphite: { background: "#171A1D", surface: "#23282C", text: "#F0F2F3", muted: "#AAB2B8", accent: "#55C2A5", border: "#3A4248" },
         ember: { background: "#201916", surface: "#30231E", text: "#F5EDE8", muted: "#C0A99C", accent: "#F08A62", border: "#594238" },
         glacier: { background: "#151D22", surface: "#202C32", text: "#ECF4F5", muted: "#A5B9BD", accent: "#62C6D2", border: "#35474D" },
@@ -10,7 +12,7 @@
         paper: { background: "#F2F2EE", surface: "#FFFFFF", text: "#202522", muted: "#68716C", accent: "#237E69", border: "#D3D8D2" },
     });
     const storage = K.storage.createScope("korg.runtime.appearance");
-    let selected = "graphite";
+    let selected = "discord";
     let initialization;
     let initialized = false;
     let initializationError = null;

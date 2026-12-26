@@ -54,7 +54,7 @@ Counts are files, not runtime dependencies. Every path in the enumerated snapsho
 - `runtime/compat.js`: original partial `window.vendetta` / `window.bunny` adapters with scoped patch/storage ownership; no universal compatibility claim.
 - `runtime/themes.js`: six own palettes, Graphite/Ember/Glacier/Orchard/Plum/Paper, applied to Korg controls only.
 - `runtime/plugins.js`: empty-by-default plugin registry, user-entered HTTPS bundle/manifest retrieval, cache, explicit enable and lifecycle cleanup. This is original loader code, not bundled plugin implementations; enabled remote code runs with host privileges.
-- `runtime/ui.js`: original host-native controls and root-registration wrapper, URL operations, plugin settings and palette selection, and a Korg row and section in Discord's data-driven settings (`SETTING_RENDERER_CONFIG` plus `createList`, inserted after the Account section).
+- `runtime/ui.js`: original host-native controls and root-registration wrapper, URL operations, plugin settings and palette selection, and a Korg row, page and section in Discord's data-driven settings (`SETTING_RENDERER_CONFIG` plus `createList`, inserted after the Account section).
 - `runtime/start.js`: synchronous early setup and explicit boot state; readiness flags alone do not prove the host UI works.
 
 ### Scripts — 8
@@ -155,3 +155,14 @@ The second device build ran Korg's JavaScript for the first time and reported wh
 
 **Verification.** `tests/native/scenario.js` was rebuilt to follow the real module graph: a react-native index of lazy getters, the AppRegistry module assigning `RN$AppRegistry` while `AppRegistryImpl` is still loading 60 other modules, Discord's entry registering and re-registering its runnable, 3,000 filler modules, and a decoy persist adapter. It runs in the real Hermes 1.0.0 engine with Metro's own `require` polyfill. The runtime from the previous device build fails it in 16 places, including the exact JSON error; the new runtime passes. Not verified: an iPhone run, and the Objective-C file storage (the harness exercises the same four operations over a map; the compile and the file code are covered by the macOS build and review only).
 
+## Review pass against Discord 353's real JavaScript
+
+Earlier passes used a simulated module graph. This pass ran the supplied IPA's own `main.jsbundle` (bytecode 98) in the Hermes 1.0.0 engine built from source on Linux, with Korg injected first as the loader does, permissive stand-ins for the native modules, and a stand-in for the Fabric view layer so that Discord's own React Native renderer drew real trees. Of Discord's 20,165 modules, 20,137 loaded; the rest failed on the stand-ins, not on Korg. Discord's account start-up, network and real native views were not run.
+
+- Discord's real `SettingsOverviewScreen` drew the Korg section after the account section. The row was a pressable that showed a React Native `Modal` owned by the app's root, which iOS cannot present while something else is presented from that root. The row is now a route, so Discord pushes a Korg page on its own settings navigator. Pressing the real row calls `navigate("KORG_SETTINGS")`, that route is in Discord's own `getSettingScreens()`, and the page draws, installs and enables a plugin, and changes the palette.
+- The unused `RAIN_CUSTOM_PAGE` entry was removed. Its component was the closed sheet, so opening it would have shown an empty page.
+- The floating K control was 24 points from the bottom right, over Discord's tab bar. It now sits above the tab bar and the message box.
+- React calls function components without props to name them in an error's component stack. Korg reported each of those calls as its own render error whenever anything in Discord failed to render.
+- The diagnostics note kept saying that React and react-native had not been found after they were.
+
+Not verified: a physical iPhone run of this build.

@@ -27,7 +27,7 @@ Python packaging requires Python 3.11+. These are the verification commands; the
 
 The local build produces:
 
-- `dist/korg.js`: the nine original runtime modules in a fixed order, syntax-checked as JavaScript.
+- `dist/korg.js`: the seventeen runtime modules in a fixed order, syntax-checked as JavaScript.
 - `dist/manifest.json`: `KorgOriginalRuntime` identity, per-source SHA-256 hashes, `plugins: []`, and `dependencies: []`.
 
 No Rain source, upstream lockfile, plugin implementation, runtime library, or Hermes compiler is downloaded. The verifier checks that the output exactly matches the hashed local inputs. These checks establish build contents, not iPhone behavior.
@@ -67,7 +67,7 @@ How to run it: **Actions → Package Korg IPA → Run workflow**, then use one o
 - `ipa_url`: an HTTPS link to that file that the runner can download (your storage, signed URL, or a release you control). Add `ipa_sha256` to have a different file refused; or
 - `ipa_run_id` + `ipa_artifact_name`: point at a run of this repository whose artifact holds the IPA. The default artifact name is `discord-353-ipa`.
 
-The run always smoke-packages a synthetic Discord-353-shaped app first, then packages your file, verifies the result, and uploads **`Korg-unsigned-ipa`** with `Korg-353-unsigned.inspection.json` and the packager log. Output is unsigned.
+The run always smoke-packages a synthetic Discord-353-shaped app first, then packages your file, verifies the result, and uploads **`Korg-unsigned-ipa`** with `Korg-353-unsigned.inspection.json` and the packager log. Output is unsigned. The bare `Korg-353-unsigned.ipa` is also attached to the draft release `Korg-353`, because artifacts always download as a zip.
 
 ### Locally
 
@@ -95,13 +95,13 @@ A signer you control must sign the app, added loader, frameworks, and extensions
 
 ## Native compatibility boundary
 
-Static host inspection confirmed `RCTHost` implements `instance:didInitializeRuntime:` with encoding `v32@0:8@16^{Runtime=^^?}24` at image address `0x100610b54`. The loader targets the public React Native **0.80** JSI ABI. That confirms a callback location and signature, not the embedded engine's exact C++ vtable, return convention, or physical-device behavior. See [the ABI contract](../native/ABI.md).
+Static host inspection confirmed `RCTHost` implements `instance:didInitializeRuntime:` with encoding `v32@0:8@16^{Runtime=^^?}24` at image address `0x100610b54`. The loader targets the React Native **0.86** / Hermes 1.0 JSI ABI and checks it at startup. That confirms a callback location and signature, not the embedded engine's exact C++ vtable, return convention, or physical-device behavior. See [the ABI contract](../native/ABI.md).
 
 The loader reads only the bundled UTF-8 JavaScript resource (`KorgResources.bundle/korg.js`) and evaluates it on the initialization callback's runtime thread before forwarding to the original callback. Startup timing, host module discovery, UI attachment, persistence, recovery from malformed input, and iOS 27 execution still require actual device checks. Neither Linux synthetic tests nor a macOS compile can establish all of these.
 
 ## Controls and recovery
 
-If host attachment succeeds, the runtime installs a wrapper through React Native's `AppRegistry.setWrapperComponentProvider` (which applies to every app when it starts, whenever it was registered) and adds a **Korg** section to Discord's own settings screen: a pressable row registered in `SETTING_RENDERER_CONFIG` and a section inserted into the root settings list by `createList`, placed after the Account section. Both that row and the floating **K** control open Korg's settings. When Discord's settings modules are not found, only the floating control exists; the native diagnostics say which happened. Saved preferences and plugins load once the app starts. Separately, the native loader shows a small floating **Korg** button that opens a diagnostics alert with a Copy button; it works even when the JavaScript side fails to attach. The alert lists:
+If host attachment succeeds, the runtime installs a wrapper through React Native's `AppRegistry.setWrapperComponentProvider` (which applies to every app when it starts, whenever it was registered) and adds a **Korg** section to Discord's own settings screen: a route row registered in `SETTING_RENDERER_CONFIG`, which Discord opens as a page of its own settings navigator, and a section inserted into the root settings list by `createList`, placed after the Account section. The floating **K** control opens the same settings in a sheet. When Discord's settings modules are not found, only the floating control exists; the native diagnostics say which happened. Saved preferences and plugins load once the app starts. Separately, the native loader shows a small floating **Korg** button that opens a diagnostics alert with a Copy button; it works even when the JavaScript side fails to attach. Once the K control is on screen the button hides, so it does not cover Discord's header, and **Show diagnostics** in Korg's settings opens the same alert; the button returns if Korg's controls fail or Korg is skipped. The alert lists:
 
 - `layout`: whether Discord's JavaScript engine interface is the one this loader was built for (it refuses to run otherwise, leaving stock Discord untouched);
 - `reporter`, `storage`, `resource` and `evaluation`: whether the loader installed its reporting and storage functions, found `korg.js`, and ran it without a JavaScript error;
@@ -109,7 +109,7 @@ If host attachment succeeds, the runtime installs a wrapper through React Native
 - **JavaScript errors**: every error Korg's JavaScript caught, including uncaught errors, plugin load failures and errors thrown while the bootstrap script ran, with their stack traces;
 - **Previous launch**: the last messages and errors from the launch before this one, which is where a crash leaves its last words.
 
-If the app ends while Korg is calling into the engine, the next launch skips Korg once (`safe mode` in the alert) so Discord still opens, and the launch after that tries again. The six palettes—Graphite, Ember, Glacier, Orchard, Plum, Paper—color those controls only. No full Discord theme engine, font importer, old plugin packs, native safe-mode menu (beyond the one-launch skip described above), or global restore/undo behavior is promised.
+If the app ends while Korg is calling into the engine, the next launch skips Korg once (`safe mode` in the alert) so Discord still opens, and the launch after that tries again. A fatal JavaScript error in the first minute is recorded and shown in an alert instead of closing the app, and the next launch also skips Korg once; if the error returns with Korg skipped, Korg is not its cause. The seven palettes—Discord, Graphite, Ember, Glacier, Orchard, Plum, Paper—color those controls only. No full Discord theme engine, font importer, old plugin packs, native safe-mode menu (beyond the one-launch skip described above), or global restore/undo behavior is promised.
 
 The actual runtime starts with no plugins. Its URL controls accept a direct HTTPS bundle or JSON manifest, store downloaded source disabled initially, and expose enable, disable, update, remove, and supported exported settings. Enabled plugins run with host JavaScript privileges through a partial Vendetta/Bunny adapter; unsupported APIs or host changes can break them. The browser URL demo does none of this execution.
 
@@ -120,3 +120,17 @@ If the host opens, disable or remove a failing plugin in Korg settings. If it ca
 New original Korg files are MIT-0 with no attribution condition; the [license](../LICENSE) is retained. Historical Rain/MPL-2.0, RainTweak/OSL-3.0, and ElleKit/BSD-3-Clause artifacts keep their obligations. Host software and subsequently downloaded plugins keep their own rights and notices. Read [NOTICE.md](../NOTICE.md) before redistributing an artifact.
 
 This is independently authored replacement work after prior source review, not a formal clean-room certification or provable “100% unique” implementation. Discord's [terms](https://discord.com/terms) restrict unauthorized modifications. Signing, notifications, extensions, and other host services can impose additional installation limits; no official support or App Store approval is implied.
+
+## Themes and recovery
+
+The same box accepts a Vendetta/Bunny theme link (formats 1 to 3). A theme takes effect the next time Discord opens: the runtime changes Discord's JavaScript color tables as they load, and the loader makes the matching native `DCDThemeColor` getters return the same colors, because messages are drawn natively. Color names that newer Discord versions replaced are mapped to their successors. A background picture is shown behind the message list.
+
+If Discord closes within ten seconds of opening twice in a row, the next start leaves plugins and the theme off and the Korg page says so. A plugin that was starting when the app ended is turned off by name.
+
+## Icon packs, fonts, built-in switches and developer tools
+
+Icon packs come from the [ThemesPlus list](https://github.com/nexpid/ThemesPlus) (packs hosted on GitHub) and are applied through React Native's own source transformer; icons a pack lacks stay Discord's. Fonts are downloaded once, saved, and returned by the loader from `+[UIFont fontWithName:size:]`. A font takes effect the next time Discord opens. A new pack shows as you move around; restart Discord to change icons already on screen. The file lists of the known packs are built in (`runtime/icon-lists.js`), because GitHub limits how often one address may ask for them. Korg's diagnostics have an `Icons:` line that says whether the pack is in use and whether its pictures load.
+
+The built-in switches live in `runtime/builtins.js`. Block tracking is on by default: requests to `/science`, `/metrics` and `/metrics/v2` are answered locally and Sentry's JavaScript client is disabled. The native crash reporter is not changed.
+
+Developer tools run JavaScript inside Discord with the Vendetta API, show the console, and save plugins written on the phone.

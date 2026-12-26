@@ -18,6 +18,12 @@
     // different module that happens to export the same names, so the identified ones win.
     const preferred = {};
     const looksLikeExports = value => value !== null && (typeof value === "object" || typeof value === "function");
+    // React Native's native modules are engine host objects. One answers "yes" for every property name, also through
+    // the prototype chain, so a lookup by property names would take it for React, react-native, or anything else.
+    const ABSENT = "__korg_absent__";
+    function claimsEverything(value) {
+        try { return ABSENT in Object(value); } catch { return true; }
+    }
 
     function record(value) {
         if (!looksLikeExports(value)) return value;
@@ -56,15 +62,29 @@
             notify(exports || publicExports);
         } catch (error) { lastError = error; }
     }
-    function wrapFactory(factory) {
+    // Every module Metro was told about, by id. Most are never loaded in a session, but plugins look for them anyway.
+    const table = new Map();
+    const paths = new Map();
+    const importing = [];
+    let fingerprint = 0;
+    let loadingForPlugin = 0;
+    function wrapFactory(factory, id) {
         if (factories.has(factory)) return factories.get(factory);
+        const entry = { id, done: false, bad: false, exports: undefined };
+        if (id !== undefined) table.set(id, entry);
         const wrapped = function (...args) {
-            const result = factory.apply(this, args);
+            importing.push(id);
+            let result;
+            try { result = factory.apply(this, args); } finally { importing.pop(); }
+            entry.done = true;
+            entry.exports = args[4] ? args[4].exports : args[5];
+            watchPaths(entry.exports);
             try {
                 const module = args[4];
                 let exports = args[5];
                 try { if (module) exports = module.exports; } catch (error) { lastError = error; }
-                record(exports);
+                // Loading thousands of modules for one lookup must not grow the list older lookups walk through.
+                if (!loadingForPlugin) record(exports);
                 notify(exports, true);
             } catch (error) { lastError = error; }
             return result;
@@ -72,6 +92,35 @@
         factories.set(factory, wrapped);
         factories.set(wrapped, wrapped);
         return wrapped;
+    }
+    // Discord's modules announce their source path when they finish loading. That is the only name some of them have.
+    function watchPaths(exports) {
+        try {
+            const descriptor = looksLikeExports(exports) && Object.getOwnPropertyDescriptor(exports, "fileFinishedImporting");
+            if (!descriptor || typeof descriptor.value !== "function" || descriptor.value.__korg) return;
+            const original = descriptor.value;
+            const watched = function (path) {
+                if (importing.length && typeof path === "string") paths.set(path, importing[importing.length - 1]);
+                return original.apply(this, arguments);
+            };
+            watched.__korg = true;
+            exports.fileFinishedImporting = watched;
+        } catch (error) { lastError = error; }
+    }
+    // Loads one module, or returns undefined if it cannot be loaded. Never throws and never reaches the host's fatal handler.
+    function load(id) {
+        const entry = table.get(id);
+        if (!entry || entry.bad) return undefined;
+        if (entry.done) return entry.exports;
+        const require = globalThis.__r;
+        if (typeof require !== "function") return undefined;
+        K.quiet = (K.quiet || 0) + 1;
+        loadingForPlugin += 1;
+        K.quietError = undefined;
+        try { require(id); } catch (error) { K.quietError = error; }
+        finally { K.quiet -= 1; loadingForPlugin -= 1; }
+        if (!entry.done) entry.bad = true;
+        return entry.exports;
     }
     function wrap(value, name) {
         if (typeof value !== "function") return value;
@@ -83,7 +132,11 @@
             hookGlobal("__r");
             const first = !seen.has(name);
             seen.add(name);
-            if (name === "__d" && typeof args[0] === "function") args[0] = wrapFactory(args[0]);
+            if (name === "__d" && typeof args[0] === "function") {
+                args[0] = wrapFactory(args[0], args[1]);
+                // Identifies this exact bundle: a Discord update changes ids or dependencies.
+                fingerprint = (Math.imul(fingerprint, 31) + Number(args[1]) + (args[2] && args[2].length || 0)) | 0;
+            }
             const result = value.apply(this, args);
             if (name === "__r") {
                 record(result);
@@ -175,7 +228,7 @@
     }
     function findByProps(...properties) {
         const props = properties.length === 1 && Array.isArray(properties[0]) ? properties[0] : properties;
-        return find(value => props.every(key => key in Object(value)));
+        return find(value => !claimsEverything(value) && props.every(key => key in Object(value)));
     }
     function findByName(name, defaultExport = true) {
         for (const value of getAll()) {
@@ -228,6 +281,7 @@
         const lines = [`Metro: hooks __d=${metro.hooks.__d ? "yes" : "no"} __r=${metro.hooks.__r ? "yes" : "no"}, modules seen ${bucket(metro.moduleCount)}${metro.error ? `, Metro error: ${metro.error}` : ""}`];
         if (K.ui && typeof K.ui.describe === "function") { try { lines.push(...K.ui.describe()); } catch (error) { lines.push(`UI status unavailable: ${String(error && error.message || error)}`); } }
         else lines.push("UI: not loaded");
+        if (K.looks) lines.push(K.looks.describe());
         lines.push(`Storage: ${snapshot.storage}`);
         lines.push(`Errors recorded by Korg: ${snapshot.errors}`);
         return lines.join("\n");
@@ -241,7 +295,7 @@
         return snapshot;
     };
     function prefer(name, value) { if (value) preferred[name] = value; }
-    K.metro = { status, install, refresh: getAll, getAll, find, findByProps, findByName, findByStoreName, common, subscribe, prefer, get lastError() { return lastError; } };
+    K.metro = { status, install, refresh: getAll, getAll, claimsEverything, table, paths, load, bundleId: () => `${table.size}.${fingerprint >>> 0}`, find, findByProps, findByName, findByStoreName, common, subscribe, prefer, get lastError() { return lastError; } };
     install();
     K.reportStatus(true);
 })(globalThis.__KORG_INTERNAL__);

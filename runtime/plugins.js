@@ -21,7 +21,8 @@
             try { listener(snapshot()); } catch (error) { K.log.warn("Plugin listener failed", error); }
         }
     }
-    async function persist(items = entries) {
+    async function persist(changed) {
+        const items = changed || entries;
         await storage.AsyncStorage.setItem("registry", JSON.stringify({ version: 1, plugins: Array.from(items.values()) }));
         if (typeof storage.flush === "function") await storage.flush();
     }
@@ -97,20 +98,30 @@
         }
         return manifest;
     }
+    function isJsonObject(text) {
+        if (!/^\s*\{/.test(text)) return false;
+        // A script can be a plain JSON object too; only one with a name can be a manifest.
+        try { const value = JSON.parse(text); return typeof value.name === "string" && Boolean(value.name.trim()); } catch { return false; }
+    }
     async function resolveSource(input, kind) {
-        const url = validHttps(input);
-        if (kind === "bundle") {
-            const bundle = await fetchText(url, MAX_SOURCE);
-            const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
-            return { ...bundle, name, description: "", manifestUrl: null, manifest: { name } };
-        }
-        if (kind !== "manifest") throw new Error("Choose a bundle URL or a manifest URL");
+        let url = validHttps(input);
+        if (kind !== "bundle" && kind !== "manifest") throw new Error("Choose a bundle URL or a manifest URL");
+        // Vendetta plugins are linked by their folder.
+        const [path] = url.split(/[?#]/);
+        if (path.endsWith("/")) { url = `${path}manifest.json${url.slice(path.length)}`; kind = "manifest"; }
         const result = await fetchText(url, MAX_SOURCE);
+        // A link need not say what it leads to. A named JSON object is a manifest.
+        if (kind === "bundle" && !isJsonObject(result.text)) {
+            if (/^\s*</.test(result.text)) throw new Error("That link leads to a web page, not a plugin");
+            const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
+            return { ...result, name, description: "", manifestUrl: null, manifest: { name } };
+        }
         const manifest = parseManifest(result.text);
         const bundle = await fetchText(resolveRelative(result.url, manifest.main || "index.js"), MAX_SOURCE);
         return { ...bundle, name: manifest.name.trim(), description: typeof manifest.description === "string" ? manifest.description : "", manifestUrl: result.url, manifest };
     }
-    function evaluate(source, api) {
+    function evaluate(item, api) {
+        const source = item.source;
         const module = { exports: {} };
         const requirePlugin = name => {
             if (name === "react" || name === "react-native") {
@@ -118,7 +129,7 @@
                 return provided || K.metro.common[name === "react" ? "React" : "ReactNative"];
             }
             if (name === "vendetta" || name === "bunny") return api[name];
-            const match = /^@(vendetta|bunny)\/(metro(?:\/common)?|patcher|storage|logger|ui(?:\/components)?|plugin)$/.exec(name);
+            const match = /^@(vendetta|bunny)\/(metro(?:\/common)?|patcher|storage|logger|ui(?:\/(?:components|toasts|alerts|assets))?|plugin|plugins|utils|constants|commands|debug)$/.exec(name);
             if (match) {
                 const parts = match[2].split("/");
                 const target = api[match[1]][parts[0]];
@@ -128,7 +139,9 @@
         };
         let compiled;
         let expression = true;
-        try { compiled = new Function("vendetta", "bunny", "module", "exports", "require", `return (${source}\n);`); }
+        // Vendetta bundles are one expression, usually ended by a semicolon and sometimes a source map comment.
+        const body = source.replace(/;\s*(?:\/\/[^\n]*(?:\n\s*|$))*$/, "");
+        try { compiled = new Function("vendetta", "bunny", "module", "exports", "require", `return (${body}\n);`); }
         catch (error) {
             // Only compilation may fall back. A SyntaxError thrown by plugin code must run once.
             if (!(error instanceof SyntaxError)) throw error;
@@ -138,6 +151,15 @@
         const result = compiled(api.vendetta, api.bunny, module, module.exports, requirePlugin);
         let value = expression && result != null ? result : module.exports;
         if (value && value.default) value = value.default;
+        // Some bundles wrap the plugin in a function that returns it.
+        if (typeof value === "function" && value.length === 0 && item.manifestUrl) {
+            const made = value();
+            // An async function is the plugin's own start, already under way, and a returned function is how to undo a
+            // start that already happened. Any other result is the plugin.
+            if (made && typeof made.then === "function") value = { onLoad: () => made };
+            else if (typeof made === "function" && !made.default) value = { onUnload: made };
+            else value = made && made.default || made || {};
+        }
         if (typeof value === "function") value = { onLoad: value };
         if (!value || typeof value !== "object") throw new Error("Plugin bundle must export an object or lifecycle function");
         return value;
@@ -147,28 +169,88 @@
             if (typeof scope.unpatchAll === "function") scope.unpatchAll();
             else if (scope.patcher && typeof scope.patcher.unpatchAll === "function") scope.patcher.unpatchAll();
         } catch (error) { K.log.error("Plugin patch cleanup failed", error); }
+        try { if (typeof scope.dispose === "function") scope.dispose(); } catch (error) { K.log.error("Plugin cleanup failed", error); }
     }
+    let hooks = 0;
+    async function inHook(callback) { hooks += 1; try { return await callback(); } finally { hooks -= 1; } }
+    // For plugins that manage other plugins. Work asked for while a plugin starts or stops can only run afterwards, so
+    // that plugin is not made to wait for it: it would wait forever. It runs in the order asked, each after the last, so
+    // a plugin can be installed and then started.
+    let later = Promise.resolve();
+    function manage(work) {
+        if (!hooks) return work();
+        later = later.then(work).catch(error => K.log.error("A plugin could not change another one", error));
+        return Promise.resolve();
+    }
+    // Old plugins often need one thing Discord has since removed, next to others that are still there. When a plugin stops
+    // on something it could not find, it is started once more with harmless stand-ins for what is gone.
     async function start(item) {
         if (active.has(item.id)) return;
+        const first = await attempt(item, false);
+        if (!first.error) return;
+        let error = first.error;
+        if (first.lookedInVain && error instanceof TypeError) {
+            const second = await attempt(item, true);
+            if (!second.error) return;
+            error = second.used ? second.error : new Error("This plugin needs parts of Discord that no longer exist", { cause: error });
+        }
+        if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, first.error);
+        throw error;
+    }
+    async function attempt(item, lenient) {
         const scope = K.createCompatibility(item.id);
+        const session = K.vendetta ? K.vendetta.createForPlugin(item, scope, lenient) : null;
+        if (session) scope.dispose = session.dispose;
         try {
-            const vendetta = scope.vendetta || scope;
-            const bunny = scope.bunny || scope;
-            const ownStorage = await (scope.storage || vendetta.storage).createStorage("settings", { defaults: {} });
+            if (session) K.vendetta.shareReact();
+            const vendetta = session ? session.api : scope.vendetta || scope;
+            const bunny = session ? session.api : scope.bunny || scope;
+            const disk = scope.storage && scope.storage.AsyncStorage;
+            const ownStorage = session ? await K.vendetta.createStorage({
+                get: async () => JSON.parse(await disk.getItem("settings") || "{}"),
+                set: value => disk.setItem("settings", JSON.stringify(value)),
+            }) : await (scope.storage || vendetta.storage).createStorage("settings", { defaults: {} });
             for (const api of new Set([vendetta, bunny])) {
                 api.plugin = { id: item.id, manifest: item.manifest || { name: item.name, description: item.description }, options: item.options || {}, storage: ownStorage };
             }
-            const plugin = evaluate(item.source, { vendetta, bunny });
-            if (typeof plugin.onLoad === "function") await plugin.onLoad();
+            if (K.recovery) K.recovery.starting(item.id);
+            const plugin = await inHook(async () => {
+                const made = evaluate(item, { vendetta, bunny });
+                if (typeof made.onLoad === "function") await made.onLoad();
+                if (lenient && !session.found.used) {
+                    // It ran to the end, so it gets to undo what Korg can't see, such as listeners.
+                    try { if (typeof made.onUnload === "function") await made.onUnload(); } catch (error) { K.log.warn("A plugin could not undo its start", error); }
+                    throw new Error("Nothing the plugin changes is left");
+                }
+                return made;
+            });
+            item.partial = Boolean(session && session.missing.length);
             active.set(item.id, { plugin, scope });
-        } catch (error) { cleanup(scope); if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, error); throw error; }
+            return {};
+        } catch (error) {
+            cleanup(scope);
+            return { error, lookedInVain: Boolean(session && session.found.nothing), used: session ? session.found.used : 0 };
+        }
+        finally { if (K.recovery) K.recovery.starting(null); }
     }
     async function stop(item) {
         const record = active.get(item.id);
         if (!record) return;
         active.delete(item.id);
-        try { if (typeof record.plugin.onUnload === "function") await record.plugin.onUnload(); }
+        try { if (typeof record.plugin.onUnload === "function") await inHook(() => record.plugin.onUnload()); }
         finally { cleanup(record.scope); }
+    }
+    async function startEnabled() {
+        for (const item of entries.values()) {
+            if (!item.enabled) continue;
+            try { await start(item); item.error = null; }
+            catch (error) { item.error = message(error); K.log.error(`Plugin ${item.name} failed to start`, error); }
+        }
+    }
+    // Ends recovery: the plugins that were left off start again.
+    async function resume() {
+        await initialize();
+        return serialized(async () => { if (K.recovery) K.recovery.active = false; await startEnabled(); emit(); });
     }
     function initialize() {
         if (initialization) return initialization;
@@ -189,11 +271,12 @@
                 for (const [id, item] of loaded) entries.set(id, item);
                 initialized = true;
                 initializationError = null;
-                for (const item of entries.values()) {
-                    if (!item.enabled) continue;
-                    try { await start(item); }
-                    catch (error) { item.error = message(error); K.log.error(`Plugin ${item.name} failed to start`, error); }
+                const culprit = K.recovery && K.recovery.culprit && entries.get(K.recovery.culprit);
+                if (culprit && culprit.enabled) {
+                    Object.assign(culprit, { enabled: false, error: "Discord closed while this plugin was starting, so Korg turned it off." });
+                    try { await persist(); } catch (error) { K.log.error("Could not save that a plugin was turned off", error); }
                 }
+                if (!(K.recovery && K.recovery.active)) await startEnabled();
                 emit();
                 return snapshot();
             } catch (error) {
@@ -246,11 +329,30 @@
             return replace(previous, item);
         });
     }
+    // Saves a plugin written on the phone: a new one without `id`, otherwise new code for that one.
+    async function write(details) {
+        const { id, name, source } = details;
+        await initialize();
+        if (!String(name || "").trim()) throw new Error("Give the plugin a name");
+        if (!String(source || "").trim()) throw new Error("The plugin has no code yet");
+        if (utf8Size(source) > MAX_SOURCE) throw new Error("The plugin is too large");
+        return serialized(async () => {
+            const previous = id ? entries.get(id) : undefined;
+            if (id && !(previous && previous.local)) throw new Error("Only plugins written here can be edited");
+            // Entries are kept by address, so one that was never downloaded gets an address that leads nowhere.
+            const url = previous ? previous.url : `https://korg.invalid/${Date.now()}-${entries.size}.js`;
+            const item = { ...previous, id: previous ? previous.id : makeId(url), inputUrl: url, url, kind: "bundle", local: true, name: name.trim().slice(0, 100), description: "Written on this phone", manifestUrl: null,
+                manifest: { name: name.trim() }, source, enabled: previous ? previous.enabled : false, installedAt: previous ? previous.installedAt : Date.now(), updatedAt: Date.now(), error: null, options: {} };
+            return replace(previous, item);
+        });
+    }
+    const getSource = id => entries.has(id) ? entries.get(id).source : null;
     async function update(id) {
         await initialize();
         return serialized(async () => {
             const previous = entries.get(id);
             if (!previous) throw new Error("Plugin is not installed");
+            if (previous.local) throw new Error("This plugin was written here, so there is nothing to update it from");
             const resolved = await resolveSource(previous.inputUrl, previous.kind);
             return replace(previous, { ...previous, ...resolved, source: resolved.text, text: undefined, updatedAt: Date.now(), error: null });
         });
@@ -295,5 +397,5 @@
     }
     function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
     function status() { return { initialized, loading: Boolean(initialization), error: initializationError }; }
-    K.plugins = Object.freeze({ initialize, retry: initialize, install, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
+    K.plugins = Object.freeze({ initialize, retry: initialize, resume, manage, install, write, getSource, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
 })(globalThis.__KORG_INTERNAL__);

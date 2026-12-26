@@ -76,6 +76,16 @@ test("installs bundle disabled and passes awaited, isolated plugin storage and m
     assert.equal(f.scopes.at(-1).plugin.storage.loads, 1);
 });
 
+test("a link that turns out to hold a manifest installs the plugin it names", async () => {
+    const f = fixture(async url => response(url.endsWith("/plugin") ? '{"name":"Demo","main":"main.js"}' : bundle, url));
+    const item = await f.plugins.install("https://example.test/dir/plugin", "bundle");
+    assert.equal(item.name, "Demo");
+    await f.plugins.setEnabled(item.id, true);
+    assert.equal(f.plugins.isActive(item.id), true);
+    await f.plugins.update(item.id);
+    assert.equal(saved(f).plugins[0].url, "https://example.test/dir/main.js");
+});
+
 test("manifest resolves relative bundle and redirects remain HTTPS", async () => {
     const requests = [];
     const f = fixture(async url => {
@@ -213,7 +223,7 @@ test("themes use scoped storage, notify subscribers, and roll back failed persis
     await f.K.themes.initialize();
     await f.K.themes.select("paper");
     assert.equal(f.K.themes.colors().background, "#F2F2EE");
-    assert.deepEqual(changes, ["graphite", "paper"]);
+    assert.deepEqual(changes, ["discord", "paper"]);
     f.control.saveError = Error("write failed");
     await assert.rejects(f.K.themes.select("ember"), /write failed/);
     assert.equal(f.K.themes.current(), "paper");

@@ -12,6 +12,6 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 mkdir -p .build/native
 xcrun --sdk iphoneos clang++ -std=c++17 -fobjc-arc -arch arm64 -mios-version-min=16.0 \
     -isysroot "$sdk" -stdlib=libc++ -dynamiclib native/KorgLoader.mm \
-    -framework Foundation -framework UIKit -Wl,-undefined,error \
+    -framework Foundation -framework UIKit -framework CoreText -Wl,-undefined,error \
     -install_name @rpath/KorgLoader.dylib -o .build/native/KorgLoader.dylib
 python3 scripts/collect-native.py

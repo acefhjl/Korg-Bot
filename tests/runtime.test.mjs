@@ -374,7 +374,7 @@ function hostFixture() {
         useState: () => [0, () => { renders++; }],
         useEffect(callback) { const cleanup = callback(); if (cleanup) effects.push(cleanup); },
     };
-    const Native = Object.fromEntries(["View", "Text", "Switch", "Modal", "SafeAreaView", "ScrollView", "TextInput", "Pressable"].map(name => [name, ({ native: name })]));
+    const Native = Object.fromEntries(["View", "Text", "Switch", "Modal", "SafeAreaView", "ScrollView", "TextInput", "Pressable"].map(name => [name, ({ $$typeof: "react.component", native: name })]));
     // AppRegistry as React Native 0.86 ships it: a namespace of functions that read the wrapper provider whenever an
     // app starts, so a wrapper installed after registerComponent still applies.
     let wrapperProvider;
@@ -392,7 +392,7 @@ function hostFixture() {
     };
     // react-native's index: every export is a lazy getter, and none may be read until it is needed.
     const reactNative = {};
-    for (const [name, value] of Object.entries({ ...Native, AppRegistry })) Object.defineProperty(reactNative, name, { enumerable: true, get: () => value });
+    for (const [name, value] of Object.entries({ ...Native, AppRegistry })) Object.defineProperty(reactNative, name, { enumerable: true, configurable: true, get: () => value });
     function require(id) { return records.get(id)?.publicModule.exports; }
     require.getModules = () => records;
     function define(factory, id) {
@@ -487,6 +487,42 @@ test("full runtime loads a real URL plugin, uses its persisted settings, patches
     assert.equal(reload.K.plugins.list()[0].enabled, false);
 });
 
+test("a native module that answers to every name is never taken for React or react-native", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, window: {} }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    // What an engine host object looks like from JavaScript: every property exists and holds null.
+    const target = {};
+    const hostObject = new Proxy(target, {
+        has: () => true,
+        get: () => null,
+        getOwnPropertyDescriptor: () => ({ value: null, writable: true, enumerable: true, configurable: true }),
+    });
+    const wrapped = Object.create(hostObject);
+    host.publish(context, 1, { default: hostObject, wrapped });
+    assert.equal(K.ui.status().reactNative, false);
+    assert.equal(K.metro.findByProps("View", "Text", "AppRegistry"), undefined);
+    host.publishAll(context);
+    assert.equal(K.ui.status().attached, true);
+    assert.equal(K.metro.findByProps("View", "Text", "AppRegistry"), host.reactNative);
+});
+
+test("the app is shown untouched when react-native's View cannot be rendered", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, window: {} }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    Object.defineProperty(host.reactNative, "View", { configurable: true, enumerable: true, get: () => undefined });
+    host.publishAll(context);
+    host.AppRegistry.registerComponent("Root", () => function Root() {});
+    const wrapped = host.AppRegistry.runApplication("Root", {});
+    assert.equal(wrapped.type(wrapped.props), wrapped.props.children);
+    assert.match(K.ui.status().overlayError, /View is not a component/);
+});
+
 test("the wrapper works whichever host module loads first, and for an app registered before Korg attached", async () => {
     for (const order of [[2, 3, 4], [4, 3, 2], [3, 4, 2]]) {
         const host = hostFixture();
@@ -525,9 +561,13 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     const config = settingsModule.SETTING_RENDERER_CONFIG;
     assert.equal(K.ui.status().settings.row, true, "the Korg row was registered");
     assert.equal(config.ACCOUNT, accountRow, "Discord's own rows are unchanged");
-    assert.equal(config.KORG_SETTINGS.type, "pressable");
-    assert.equal(config.KORG_SETTINGS.title(), "Korg");
-    assert.equal(config.KORG_SETTINGS.withArrow, true);
+    // Discord turns every route row into a page of its settings navigator, named by `screen.route`.
+    assert.equal(config.KORG_SETTINGS.type, "route");
+    assert.equal(config.KORG_SETTINGS.useTitle(), "Korg");
+    assert.equal(config.KORG_SETTINGS.parent, null);
+    assert.equal(config.KORG_SETTINGS.screen.route, "KORG_SETTINGS");
+    assert.deepEqual(Object.keys(config).filter(key => !key.startsWith("KORG_PAGE_")), ["ACCOUNT", "KORG_SETTINGS", "VendettaCustomPage", "BUNNY_CUSTOM_PAGE"], "one row, and the two pages plugins open by name");
+    assert.equal(config.VendettaCustomPage.screen.route, "VendettaCustomPage");
     // The root settings list is the one that names Discord's ACCOUNT row.
     const sections = [
         { label: "Account", title: "Account", settings: ["ACCOUNT"] },
@@ -543,17 +583,61 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     const pluginPage = [{ label: "Plugin", title: "Plugin", settings: ["SOMETHING_ELSE"] }];
     listModule.createList({ sections: pluginPage });
     assert.equal(pluginPage.length, 1, "a non-root settings list is not modified");
-    // Pressing Discord's Korg row opens Korg's own settings sheet.
+    // The page draws Korg's settings itself; nothing is presented on top of Discord's own screens.
     host.publishAll(context);
+    const Page = config.KORG_SETTINGS.screen.getComponent();
+    const visited = [];
+    const navigation = { navigate: (name, params) => visited.push([name, params]) };
+    const page = Page({ navigation });
+    const contents = page.props.children.props.children;
+    // Draws function components down to the names and labels they show.
+    const draw = node => {
+        const seen = { labels: [], press: {} };
+        (function visit(item) {
+            if (Array.isArray(item)) { item.forEach(visit); return; }
+            if (typeof item === "string") { seen.labels.push(item); return; }
+            if (!item || !item.props) return;
+            if (item.props.title) { seen.labels.push(item.props.title); seen.press[item.props.title] = item.props.onPress; }
+            if (typeof item.type === "function" && !item.type.prototype?.render) visit(item.type(item.props));
+            else visit(item.props.children);
+        })(node);
+        return seen;
+    };
+    const main = draw(contents);
+    assert.ok(main.labels.includes("Plugins") && main.labels.includes("Korg's color"), "the first page lists Korg's pages");
+    // Each row opens a page of Discord's own navigator, which draws the title and the only back arrow.
+    main.press.Plugins();
+    main.press["Korg's color"]();
+    assert.deepEqual(plain(visited), [["KORG_PAGE_PLUGINS", { page: "plugins", title: "Plugins" }], ["KORG_PAGE_COLOR", { page: "color", title: "Korg's color" }]]);
+    const opened = ([route, params]) => draw(config[route].screen.getComponent()({ route: { params }, navigation }).props.children.props.children);
+    assert.ok(opened(visited[0]).labels.includes("Add"), "the plugins page shows the installer");
+    assert.ok(opened(visited[1]).labels.includes("Ember"), "the color page shows the palettes");
+    assert.ok(!opened(visited[0]).labels.some(label => /back/i.test(label)));
+    // A page that cannot be drawn says so instead of leaving an empty screen.
+    const guard = new page.props.children.type(page.props.children.props);
+    guard.state = { failed: true };
+    assert.match(String(guard.render().props.children), /could not be drawn/);
+    assert.match(K.ui.status().settings.note, /row/);
+});
+
+test("the overlay leaves Discord's tab bar free, and React naming the wrapper in an error stack is not a Korg error", async () => {
+    const host = hostFixture();
+    const { K, context } = await runtime({ __r: host.require, __d: host.define }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    host.publishAll(context);
+    assert.equal(K.ui.status().reason, null, "the waiting note is cleared as soon as every host module was found");
     host.AppRegistry.registerComponent("Root", () => function Root() {});
     const wrapped = host.AppRegistry.runApplication("Root", {});
+    const before = K.errors.length;
+    // React calls a function component with no props to find its name for a component stack.
+    assert.equal(wrapped.type(), null);
+    assert.equal(K.errors.length, before);
+    assert.equal(K.ui.status().overlayError, "");
     const overlay = wrapped.type(wrapped.props).props.children[1].props.children;
-    const rendered = overlay.type(overlay.props);
-    const sheet = rendered.props.children[1];
-    assert.equal(sheet.type(sheet.props).props.visible, false, "the settings sheet starts closed");
-    config.KORG_SETTINGS.onPress();
-    assert.equal(sheet.type(sheet.props).props.visible, true, "Discord's Korg row opens Korg settings");
-    assert.match(K.ui.status().settings.note, /row/);
+    // The tab bar is 49 points plus a 34 point home indicator; the control must sit entirely above it.
+    assert.ok(overlay.type(overlay.props).props.style.bottom >= 100);
 });
 
 test("attaching costs nothing per module, and the registry global is captured when it is assigned", async () => {
@@ -609,6 +693,42 @@ test("the heartbeat finds what module capture could not, and stops once the over
     assert.equal(K.ui.status().mounted, true);
     timers.shift()();
     assert.equal(timers.length, 0, "no further heartbeat once the overlay is mounted");
+});
+
+test("the native diagnostics button hides while Korg's controls are shown and returns if they fail", async () => {
+    const host = hostFixture();
+    const sent = [];
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, __KORG_NATIVE__: { report: text => sent.push(text) } }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    const controls = () => sent.filter(text => text.startsWith("controls\n")).map(text => text.slice(9));
+    host.publishAll(context);
+    host.AppRegistry.registerComponent("Root", () => function Root() {});
+    const wrapped = host.AppRegistry.runApplication("Root", {});
+    const guard = wrapped.type(wrapped.props).props.children[1];
+    assert.deepEqual(controls(), [], "nothing is hidden before the controls are on screen");
+    const overlay = guard.props.children.type(guard.props.children.props);
+    assert.deepEqual(controls(), ["ready"]);
+    // Korg's page offers the diagnostics the hidden button used to open.
+    const find = (node, title) => {
+        if (Array.isArray(node)) return node.map(child => find(child, title)).find(Boolean);
+        if (!node || typeof node !== "object") return undefined;
+        if (node.props?.title === title) return node;
+        const inner = typeof node.type === "function" && !["Button", "Text", "Row"].includes(node.type.name) && !node.type.prototype?.render ? node.type(node.props) : undefined;
+        return find(inner, title) || find(node.props?.children, title);
+    };
+    // This host has no storage, so loading fails shortly after the overlay appears; only then is a retry offered.
+    assert.equal(K.plugins.status().error || K.themes.status().error, null);
+    assert.equal(find(overlay.props.children, "Your saved settings didn't load. Try again"), undefined);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.match(K.plugins.status().error, /storage unavailable/);
+    assert.ok(find(overlay.props.children, "Your saved settings didn't load. Try again"));
+    find(overlay.props.children, "Show diagnostics").props.onPress();
+    assert.deepEqual(controls(), ["ready", "diagnostics"]);
+    new guard.type(guard.props).componentDidCatch(new Error("broken"));
+    assert.equal(controls().at(-1), "failed");
+    assert.equal(K.ui.status().phase, "rendered");
 });
 
 test("a failure inside Korg's controls cannot take the app down, and is reported", async () => {

@@ -92,6 +92,9 @@
             function wrapHandler(handler) {
                 if (typeof handler !== "function" || handler.__korgWrapped) return handler;
                 const wrapped = function (error, isFatal) {
+                    // Metro reports a module that fails to load as a fatal error. While Korg is trying modules on behalf of a
+                    // plugin that is an expected outcome, not a crash.
+                    if (K.quiet > 0) { K.quietError = error; return undefined; }
                     K.reportError(isFatal ? "Uncaught fatal error" : "Uncaught error", error);
                     return handler.apply(this, arguments);
                 };
@@ -147,6 +150,22 @@
                 if (current) current = wrapUtils(current);
             } catch (error) { K.reportError("Error hook installation", error); }
         },
+    };
+    // fetch with an end: a server that stops answering must not leave the settings page waiting. `read` takes the body.
+    // Discord's engine loses what an async function returns when a parameter has a default value or is taken apart, so
+    // no async function in Korg may have one (tests/hermes-semantics.test.mjs checks).
+    K.download = async (url, read, seconds) => {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        let timer;
+        const expired = new Promise((_resolve, reject) => {
+            timer = setTimeout(() => { reject(new Error("The server took too long to answer")); if (controller) controller.abort(); }, (seconds || 20) * 1000);
+        });
+        const work = async () => {
+            const response = await fetch(url, controller ? { signal: controller.signal } : {});
+            if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+            return read(response);
+        };
+        try { return await Promise.race([work(), expired]); } finally { clearTimeout(timer); }
     };
     K.log = K.makeLogger("runtime");
     root.__KORG_INTERNAL__ = K;

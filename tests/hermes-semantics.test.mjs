@@ -63,3 +63,27 @@ test("the loop-capture checker flags the patterns that broke Korg and accepts th
         }
     } finally { await rm(temp, { recursive: true, force: true }); }
 });
+
+// The same engine drops the return value of an async function whose parameters include a default value, a destructuring
+// pattern or a rest parameter: callers get undefined. Every download in Korg once came back empty on a phone this way.
+function lossyAsyncFunctions(source) {
+    const found = [];
+    for (const match of source.matchAll(/\basync\b\s*(?:function\b\s*)?\*?\s*[\w$]*\s*\(/g)) {
+        const start = match.index + match[0].length;
+        let end = start;
+        for (let depth = 1; depth && end < source.length; end++) depth += source[end] === "(" ? 1 : source[end] === ")" ? -1 : 0;
+        if (/[={[]|\.\.\./.test(source.slice(start, end - 1))) found.push(source.slice(0, start).split("\n").length);
+    }
+    return found;
+}
+
+test("no async function in the runtime has a parameter form that makes Hermes lose its result", async () => {
+    for (const bad of ["async (a, b = 1) => a", "async function x({ a }) {}", "({ async m(...a) {} })", "async ([a]) => a", "async (a = f(1)) => a"]) assert.equal(lossyAsyncFunctions(bad).length, 1, bad);
+    for (const good of ["async (a, b) => a", "async a => a", "(a = 1) => a", "async function x(a) { const { b } = a; }"]) assert.equal(lossyAsyncFunctions(good).length, 0, good);
+    const folder = path.join(root, "runtime");
+    const problems = [];
+    for (const name of (await readdir(folder)).filter(file => file.endsWith(".js"))) {
+        for (const line of lossyAsyncFunctions(await readFile(path.join(folder, name), "utf8"))) problems.push(`runtime/${name}:${line}`);
+    }
+    assert.deepEqual(problems, []);
+});

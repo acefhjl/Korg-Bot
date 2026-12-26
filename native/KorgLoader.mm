@@ -313,6 +313,7 @@ log:function(){if(globalThis.console)console.log.apply(console,arguments)}
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CoreText/CoreText.h>
 #include <dispatch/dispatch.h>
 
 // Objective-C declarations must remain at global scope.
@@ -325,6 +326,13 @@ static id activeObserver;
 static NSString *const kDiagnosticsKey = @"KorgOriginalDiagnostics";
 static NSString *const kErrorsKey = @"KorgOriginalJSErrors";
 static NSString *const kInFlightKey = @"KorgOriginalInFlight";
+// A fatal JavaScript error seen while the app was opening: {"text": ..., "korg": whether Korg was running}.
+static NSString *const kFatalKey = @"KorgOriginalStartupFatal";
+static NSString *pendingFatal;  // guarded by diagnosticLock; shown once by the diagnostics window
+static NSTimeInterval launchedAt;
+static BOOL runtimeHasControls;  // main thread only: Korg's own controls are on screen and can open the diagnostics
+static void setRuntimeControls(BOOL available);
+static void openDiagnostics();
 
 static void persist() {
   NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -383,6 +391,10 @@ static void javaScriptReport(const std::string &message) {
     NSString *body = newline.location == NSNotFound ? @"" : [text substringFromIndex:newline.location + 1];
     if ([kind isEqualToString:@"error"]) addJavaScriptError(body);
     else if ([kind isEqualToString:@"status"]) report(@"runtime status", summarize(body));
+    else if ([kind isEqualToString:@"controls"]) {
+      if ([body isEqualToString:@"diagnostics"]) dispatch_async(dispatch_get_main_queue(), ^{ openDiagnostics(); });
+      else dispatch_async(dispatch_get_main_queue(), ^{ setRuntimeControls([body isEqualToString:@"ready"]); });
+    }
     else if ([kind isEqualToString:@"boot"]) report(@"runtime", clip(body, 400));
   }
 }
@@ -495,10 +507,10 @@ static NSString *diagnostics() {
       @"Korg UI: a floating K control, plus a Korg row and section in Discord settings when Discord's settings modules are found (runtime status says which)\n\n"];
   NSDictionary *info = [NSBundle mainBundle].infoDictionary;
   [text appendFormat:@"app: Discord %@ (%@)\n", info[@"CFBundleShortVersionString"] ?: @"?", info[@"CFBundleVersion"] ?: @"?"];
-  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"hook", @"callbacks", @"layout", @"reporter", @"storage",
+  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage", @"message colors", @"font",
                           @"resource", @"evaluation", @"runtime", @"runtime status", @"last error"]) {
     id value = state[key];
-    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"])) continue;
+    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"] || [key isEqualToString:@"message colors"] || [key isEqualToString:@"font"])) continue;
     [text appendFormat:@"%@: %@\n", key, value ?: @"pending"];
   }
   [text appendFormat:@"\nJavaScript errors: %lu\n", (unsigned long)errors.count];
@@ -511,6 +523,32 @@ static NSString *diagnostics() {
   if (previousLaunch.length) [text appendFormat:@"\nPrevious launch:\n%@\n", previousLaunch];
   return text;
 }
+// Shows a start-up error with a way to copy it. Main thread only; does nothing until the diagnostics window exists.
+static void showFatal(UIViewController *presenter) {
+  if (!presenter) return;
+  if (presenter.presentedViewController) {
+    // The diagnostics alert is open: come back once it is closed, but only while there is something to show.
+    [diagnosticLock lock];
+    BOOL waiting = pendingFatal != nil;
+    [diagnosticLock unlock];
+    if (waiting) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1000 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                                ^{ showFatal(presenter); });
+    return;
+  }
+  [diagnosticLock lock];
+  NSString *message = pendingFatal;
+  pendingFatal = nil;
+  [diagnosticLock unlock];
+  if (!message) return;
+  UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Discord hit an error while opening"
+      message:clip(message, 900) preferredStyle:UIAlertControllerStyleAlert];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Copy details" style:UIAlertActionStyleDefault
+      handler:^(UIAlertAction *action) {
+        [UIPasteboard generalPasteboard].string = [NSString stringWithFormat:@"%@\n\n%@", message, diagnostics()];
+      }]];
+  [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+  [presenter presentViewController:alert animated:YES completion:nil];
+}
 @interface KorgDiagnosticWindow : UIWindow
 @property(nonatomic, strong) UIButton *control;
 @end
@@ -518,6 +556,7 @@ static NSString *diagnostics() {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
   if (self.rootViewController.presentedViewController)
     return [super hitTest:point withEvent:event];
+  if (self.control.hidden) return nil;
   CGPoint local = [self.control convertPoint:point fromView:self];
   return [self.control pointInside:local withEvent:event]
       ? [super hitTest:point withEvent:event] : nil;
@@ -548,6 +587,14 @@ static NSString *diagnostics() {
 }
 @end
 static KorgDiagnosticWindow *diagnosticWindow;
+// The native button covers part of Discord's header, so it is only on screen while Korg's own controls are not.
+static void setRuntimeControls(BOOL available) {
+  runtimeHasControls = available;
+  diagnosticWindow.control.hidden = available;
+}
+static void openDiagnostics() {
+  [(KorgDiagnosticController *)diagnosticWindow.rootViewController showDiagnostics];
+}
 static void showControl(unsigned attempt) {
   UIWindowScene *scene = nil;
   for (UIScene *candidate in [UIApplication sharedApplication].connectedScenes)
@@ -561,7 +608,11 @@ static void showControl(unsigned attempt) {
         dispatch_get_main_queue(), ^{ showControl(attempt + 1); });
     return;
   }
-  if (diagnosticWindow.windowScene == scene) { diagnosticWindow.hidden = NO; return; }
+  if (diagnosticWindow.windowScene == scene) {
+    diagnosticWindow.hidden = NO;
+    showFatal(diagnosticWindow.rootViewController);
+    return;
+  }
   diagnosticWindow.hidden = YES;
   diagnosticWindow = [[KorgDiagnosticWindow alloc] initWithWindowScene:scene];
   diagnosticWindow.frame = scene.coordinateSpace.bounds;
@@ -577,10 +628,14 @@ static void showControl(unsigned attempt) {
   button.layer.cornerRadius = 12;
   [button addTarget:controller action:@selector(showDiagnostics)
       forControlEvents:UIControlEventTouchUpInside];
+  button.hidden = runtimeHasControls;
   diagnosticWindow.control = button;
   [controller.view addSubview:button];
   diagnosticWindow.hidden = NO;
   [controller.view setNeedsLayout];
+  // The window has to be on screen before it can present anything.
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(),
+                 ^{ showFatal(controller); });
 }
 #import <objc/runtime.h>
 #include <dlfcn.h>
@@ -594,6 +649,7 @@ using Initialized = void (*)(id, SEL, id, void *);
 std::atomic<Initialized> previous{nullptr};
 std::atomic<bool> installed{false};
 std::mutex installation;
+void guardStartup();
 
 void *lookupSymbol(const char *name) { return dlsym(RTLD_DEFAULT, name); }
 
@@ -672,10 +728,11 @@ void initialized(id host, SEL selector, id instance, void *runtime) {
   diagnosticState[@"callbacks"] = @([diagnosticState[@"callbacks"] unsignedLongLongValue] + 1);
   [diagnosticLock unlock];
   report(@"evaluation", @"Runtime callback received");
+  guardStartup();
   // Do not dispatch runtime work: this callback already owns the JS thread.
   // Install Metro setters before the host delegate can start its application.
   if (safeMode) {
-    report(@"evaluation", @"Skipped once: the previous launch ended while Korg was running (see Previous launch)");
+    report(@"evaluation", @"Skipped once because of the previous launch (see safe mode)");
   } else {
     try {
       @try {
@@ -736,6 +793,69 @@ bool install() {
   return true;
 }
 
+// ---- Fatal JavaScript errors while the app is opening ----------------------------------------------------------------
+// In a release build React Native turns an uncaught JavaScript error into an Objective-C exception that ends the
+// process, and the crash log does not contain the error's text. During start-up that leaves an app that closes on its
+// loading screen and says nothing. For the first minute the error is recorded and shown instead of ending the app, and
+// the next launch starts without Korg once. Later errors go to React Native as before.
+using ReportFatal = void (*)(id, SEL, id, id, double, id);
+std::atomic<ReportFatal> previousFatal{nullptr};
+constexpr NSTimeInterval kStartupSeconds = 60;
+
+NSString *describeStack(id stack) {
+  if (![stack isKindOfClass:[NSArray class]]) return @"";
+  NSMutableString *text = [NSMutableString string];
+  NSUInteger count = 0;
+  for (id frame in (NSArray *)stack) {
+    if (![frame isKindOfClass:[NSDictionary class]]) continue;
+    if (++count > 15) break;
+    [text appendFormat:@"\n  at %@ (%@:%@)", frame[@"methodName"] ?: @"?", frame[@"lineNumber"] ?: @"?", frame[@"column"] ?: @"?"];
+  }
+  return text;
+}
+
+void fatalReported(id manager, SEL selector, id message, id stack, double identifier, id extra) {
+  bool starting = [NSProcessInfo processInfo].systemUptime - launchedAt < kStartupSeconds;
+  @autoreleasepool {
+    NSString *text = [NSString stringWithFormat:@"%@%@", clip([message description] ?: @"(no message)", 2000), describeStack(stack)];
+    addJavaScriptError([@"Fatal: " stringByAppendingString:text]);
+    if (starting) {
+      NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+      // Only the first error matters: later ones are usually its consequences.
+      if (![defaults dictionaryForKey:kFatalKey]) {
+        [defaults setObject:@{@"text": clip(text, 3000), @"korg": @(!safeMode)} forKey:kFatalKey];
+        [defaults synchronize];
+        [diagnosticLock lock];
+        pendingFatal = [NSString stringWithFormat:@"%@\n\n%@", safeMode
+            ? @"Korg was turned off for this launch, so this error does not come from Korg's code."
+            : @"Korg was running. Close the app and open it again: it will start once without Korg.", text];
+        [diagnosticLock unlock];
+        dispatch_async(dispatch_get_main_queue(), ^{ showControl(0); });
+      }
+      return;
+    }
+  }
+  auto original = previousFatal.load(std::memory_order_acquire);
+  if (original) original(manager, selector, message, stack, identifier, extra);
+}
+
+void guardStartup() {
+  std::lock_guard<std::mutex> lock(installation);
+  if (previousFatal.load(std::memory_order_acquire)) return;
+  Class manager = objc_lookUpClass("RCTExceptionsManager");
+  SEL selector = sel_registerName("reportFatal:stack:exceptionId:extraDataAsJSON:");
+  Method method = manager ? class_getInstanceMethod(manager, selector) : nullptr;
+  if (!method) { report(@"start-up guard", @"Waiting for RCTExceptionsManager"); return; }
+  char *identifier = method_getNumberOfArguments(method) == 6 ? method_copyArgumentType(method, 4) : nullptr;
+  bool expected = identifier && std::strcmp(identifier, "d") == 0;
+  free(identifier);
+  if (!expected) { report(@"start-up guard", @"Refused: unexpected reportFatal signature"); return; }
+  // Store the original before replacing it: the replacement can run on another thread at once.
+  previousFatal.store(reinterpret_cast<ReportFatal>(method_getImplementation(method)), std::memory_order_release);
+  method_setImplementation(method, reinterpret_cast<IMP>(&fatalReported));
+  report(@"start-up guard", @"Installed");
+}
+
 void retry(unsigned attempt) {
   if (install()) return;
   if (attempt == 200) {
@@ -752,9 +872,111 @@ void imageAdded(const struct mach_header *, intptr_t) {
   dispatch_async(dispatch_get_main_queue(), ^{ install(); });
 }
 
+// Discord draws messages in native code, which asks DCDThemeColor for each color by name. The runtime saves the selected
+// theme's colors as {"TEXT_DEFAULT": [dark, light]}; here the matching getters are made to return them.
+static NSString *storedText(const char *key) {
+  std::string value;
+  return nativeStorageGet(key, value) ? utf8String(value) : nil;
+}
+static UIColor *colorFromHex(id value) {
+  if (![value isKindOfClass:[NSString class]] || [value length] != 9 || ![value hasPrefix:@"#"]) return nil;
+  unsigned long long bits = 0;
+  NSScanner *scanner = [NSScanner scannerWithString:[value substringFromIndex:1]];
+  if (![scanner scanHexLongLong:&bits] || !scanner.atEnd) return nil;
+  return [UIColor colorWithRed:((bits >> 24) & 255) / 255.0 green:((bits >> 16) & 255) / 255.0
+                          blue:((bits >> 8) & 255) / 255.0 alpha:(bits & 255) / 255.0];
+}
+static SEL getterFor(NSString *name) {
+  NSArray<NSString *> *words = [name.lowercaseString componentsSeparatedByString:@"_"];
+  NSMutableString *getter = [words.firstObject mutableCopy];
+  for (NSUInteger index = 1; index < words.count; ++index) [getter appendString:words[index].capitalizedString];
+  return NSSelectorFromString(getter);
+}
+static bool returns(Method method, unsigned arguments, char type) {
+  if (!method || method_getNumberOfArguments(method) != arguments) return false;
+  char *found = method_copyReturnType(method);
+  bool same = found && (found[0] == type || (type == 'q' && found[0] == 'Q'));
+  free(found);
+  return same;
+}
+static void colorMessages() {
+  NSString *text = storedText("korg.theme:native");
+  // The runtime leaves the theme off after two short starts in a row; follow it.
+  if (!text || [storedText("korg.recovery:starts") integerValue] >= 2) { report(@"message colors", @"No theme"); return; }
+  NSDictionary *colors = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  Class palette = objc_lookUpClass("DCDThemeColor"), manager = objc_lookUpClass("DCDThemeManager");
+  SEL current = sel_registerName("theme"), named = sel_registerName("themeFromString:");
+  Method currentMethod = manager ? class_getClassMethod(manager, current) : nullptr;
+  Method namedMethod = manager ? class_getClassMethod(manager, named) : nullptr;
+  if (![colors isKindOfClass:[NSDictionary class]] || !palette || !returns(currentMethod, 2, 'q') || !returns(namedMethod, 3, 'q')) {
+    report(@"message colors", @"Refused: this version of Discord keeps its colors differently");
+    return;
+  }
+  auto currentTheme = reinterpret_cast<NSInteger (*)(id, SEL)>(method_getImplementation(currentMethod));
+  auto themeNamed = reinterpret_cast<NSInteger (*)(id, SEL, id)>(method_getImplementation(namedMethod));
+  // Asked for on first use: this runs before Discord's own start-up code has.
+  bool (^isLight)(void) = ^bool {
+    static NSInteger light;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ light = themeNamed(manager, named, @"light"); });
+    return currentTheme(manager, current) == light;
+  };
+  unsigned changed = 0;
+  for (NSString *name in colors) {
+    NSArray *pair = colors[name];
+    if (![pair isKindOfClass:[NSArray class]] || pair.count != 2) continue;
+    UIColor *darkColor = colorFromHex(pair[0]), *lightColor = colorFromHex(pair[1]);
+    SEL getter = getterFor(name);
+    Method method = class_getClassMethod(palette, getter);
+    if ((!darkColor && !lightColor) || !returns(method, 2, '@')) continue;
+    auto original = reinterpret_cast<id (*)(id, SEL)>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self) {
+      UIColor *color = isLight() ? lightColor : darkColor;
+      return color ?: original(self, getter);
+    }));
+    ++changed;
+  }
+  report(@"message colors", [NSString stringWithFormat:@"%u changed by the theme", changed]);
+}
+
+// The selected font, saved by the runtime as {"files": [base64], "names": {"ggsans-Normal": index}}. UIFont is asked for
+// Discord's fonts by name, from React Native and from Discord's native code alike, so that is where they are replaced.
+static void replaceFonts() {
+  NSString *text = storedText("korg.font:files");
+  if (!text || [storedText("korg.recovery:starts") integerValue] >= 2) { report(@"font", @"Discord's own"); return; }
+  NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  NSArray *files = [saved isKindOfClass:[NSDictionary class]] ? saved[@"files"] : nil;
+  NSDictionary *names = [saved isKindOfClass:[NSDictionary class]] ? saved[@"names"] : nil;
+  if (![files isKindOfClass:[NSArray class]] || ![names isKindOfClass:[NSDictionary class]]) { report(@"font", @"Refused: damaged file"); return; }
+  NSMutableArray *loaded = [NSMutableArray array];
+  for (id file in files) {
+    NSData *data = [file isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:file options:0] : nil;
+    id descriptor = data.length ? CFBridgingRelease(CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)data)) : nil;
+    [loaded addObject:descriptor ?: [NSNull null]];
+  }
+  NSMutableDictionary<NSString *, UIFontDescriptor *> *replacements = [NSMutableDictionary dictionary];
+  for (NSString *name in names) {
+    NSNumber *index = names[name];
+    if (![index isKindOfClass:[NSNumber class]] || index.unsignedIntegerValue >= loaded.count) continue;
+    id descriptor = loaded[index.unsignedIntegerValue];
+    if (descriptor != [NSNull null]) replacements[name] = descriptor;
+  }
+  SEL selector = @selector(fontWithName:size:);
+  Method method = class_getClassMethod([UIFont class], selector);
+  if (!replacements.count || !method) { report(@"font", @"Refused: no usable font file"); return; }
+  auto original = reinterpret_cast<UIFont *(*)(id, SEL, NSString *, CGFloat)>(method_getImplementation(method));
+  method_setImplementation(method, imp_implementationWithBlock(^UIFont *(id self, NSString *name, CGFloat size) {
+    UIFontDescriptor *descriptor = name ? replacements[name] : nil;
+    UIFont *font = descriptor ? [UIFont fontWithDescriptor:descriptor size:size] : nil;
+    return font ?: original(self, selector, name, size);
+  }));
+  report(@"font", [NSString stringWithFormat:@"%lu of Discord's fonts replaced", (unsigned long)replacements.count]);
+}
+
 __attribute__((constructor)) void start() {
   @autoreleasepool {
     diagnosticLock = [NSLock new];
+    launchedAt = [NSProcessInfo processInfo].systemUptime;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     // Summarize the previous launch before replacing its snapshot: a crash leaves its last words here.
     NSMutableString *earlier = [NSMutableString string];
@@ -770,14 +992,32 @@ __attribute__((constructor)) void start() {
       [earlier appendFormat:@"Error: %@\n", clip(old, 500)];
     }
     previousLaunch = [earlier copy];
-    safeMode = interrupted != nil;
-    if (safeMode) [defaults removeObjectForKey:kInFlightKey];
+    if (interrupted) [defaults removeObjectForKey:kInFlightKey];
+    // A start-up that ended in a fatal JavaScript error with Korg running is followed by one start without Korg.
+    NSDictionary *fatal = [defaults dictionaryForKey:kFatalKey];
+    [defaults removeObjectForKey:kFatalKey];
+    NSString *fatalText = [fatal[@"text"] isKindOfClass:[NSString class]] ? fatal[@"text"] : nil;
+    bool fatalWithKorg = fatalText && [fatal[@"korg"] isKindOfClass:[NSNumber class]] && [fatal[@"korg"] boolValue];
+    // Builds without the guard only left the error in the list; their snapshot has no guard entry.
+    if (!fatal && oldState && !oldState[@"start-up guard"]) {
+      for (NSString *old in oldErrors) {
+        if (![old isKindOfClass:[NSString class]] || ![old hasPrefix:@"Uncaught fatal error"]) continue;
+        fatalText = old;
+        fatalWithKorg = true;
+        break;
+      }
+    }
+    if (fatalWithKorg)
+      pendingFatal = [@"This is the error that stopped the last launch. Korg is turned off for this launch only.\n\n" stringByAppendingString:fatalText];
+    safeMode = interrupted != nil || fatalWithKorg;
     javaScriptErrors = [NSMutableArray new];
     // Replace the persisted snapshot: previous launches must not look current.
-    diagnosticState = [@{@"constructor": @"Loaded this session", @"identity": @"Checking",
+    diagnosticState = [@{@"constructor": @"Loaded this session", @"identity": @"Checking", @"start-up guard": @"Pending",
         @"hook": @"Pending", @"callbacks": @0, @"resource": @"Not requested", @"layout": @"Not checked",
         @"reporter": @"Not installed", @"storage": @"Not installed", @"evaluation": @"Not started", @"last error": @"None"} mutableCopy];
-    if (safeMode) diagnosticState[@"safe mode"] = [NSString stringWithFormat:@"Korg skipped this launch because the last one ended while it was %@", interrupted];
+    if (safeMode) diagnosticState[@"safe mode"] = interrupted
+        ? [NSString stringWithFormat:@"Korg skipped this launch because the last one ended while it was %@", interrupted]
+        : @"Korg skipped this launch because the last one hit a fatal JavaScript error while opening";
     report(@"constructor", @"Loaded this session");
     // Match the executable as well as the ID: IPA signers may change the ID.
     NSBundle *bundle = [NSBundle mainBundle];
@@ -793,7 +1033,16 @@ __attribute__((constructor)) void start() {
           }];
       showControl(0);
     });
+    if (!safeMode) {
+      Crumb crumb(@"coloring messages");
+      colorMessages();
+    }
+    if (!safeMode) {
+      Crumb crumb(@"loading the selected font");
+      replaceFonts();
+    }
     install();
+    guardStartup();
     _dyld_register_func_for_add_image(&imageAdded);
     dispatch_async(dispatch_get_main_queue(), ^{ retry(0); });
   }
