@@ -313,6 +313,7 @@ log:function(){if(globalThis.console)console.log.apply(console,arguments)}
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <CoreText/CoreText.h>
 #include <dispatch/dispatch.h>
 
 // Objective-C declarations must remain at global scope.
@@ -506,10 +507,10 @@ static NSString *diagnostics() {
       @"Korg UI: a floating K control, plus a Korg row and section in Discord settings when Discord's settings modules are found (runtime status says which)\n\n"];
   NSDictionary *info = [NSBundle mainBundle].infoDictionary;
   [text appendFormat:@"app: Discord %@ (%@)\n", info[@"CFBundleShortVersionString"] ?: @"?", info[@"CFBundleVersion"] ?: @"?"];
-  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage", @"message colors",
+  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage", @"message colors", @"font",
                           @"resource", @"evaluation", @"runtime", @"runtime status", @"last error"]) {
     id value = state[key];
-    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"] || [key isEqualToString:@"message colors"])) continue;
+    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"] || [key isEqualToString:@"message colors"] || [key isEqualToString:@"font"])) continue;
     [text appendFormat:@"%@: %@\n", key, value ?: @"pending"];
   }
   [text appendFormat:@"\nJavaScript errors: %lu\n", (unsigned long)errors.count];
@@ -938,6 +939,40 @@ static void colorMessages() {
   report(@"message colors", [NSString stringWithFormat:@"%u changed by the theme", changed]);
 }
 
+// The selected font, saved by the runtime as {"files": [base64], "names": {"ggsans-Normal": index}}. UIFont is asked for
+// Discord's fonts by name, from React Native and from Discord's native code alike, so that is where they are replaced.
+static void replaceFonts() {
+  NSString *text = storedText("korg.font:files");
+  if (!text || [storedText("korg.recovery:starts") integerValue] >= 2) { report(@"font", @"Discord's own"); return; }
+  NSDictionary *saved = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  NSArray *files = [saved isKindOfClass:[NSDictionary class]] ? saved[@"files"] : nil;
+  NSDictionary *names = [saved isKindOfClass:[NSDictionary class]] ? saved[@"names"] : nil;
+  if (![files isKindOfClass:[NSArray class]] || ![names isKindOfClass:[NSDictionary class]]) { report(@"font", @"Refused: damaged file"); return; }
+  NSMutableArray *loaded = [NSMutableArray array];
+  for (id file in files) {
+    NSData *data = [file isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:file options:0] : nil;
+    id descriptor = data.length ? CFBridgingRelease(CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)data)) : nil;
+    [loaded addObject:descriptor ?: [NSNull null]];
+  }
+  NSMutableDictionary<NSString *, UIFontDescriptor *> *replacements = [NSMutableDictionary dictionary];
+  for (NSString *name in names) {
+    NSNumber *index = names[name];
+    if (![index isKindOfClass:[NSNumber class]] || index.unsignedIntegerValue >= loaded.count) continue;
+    id descriptor = loaded[index.unsignedIntegerValue];
+    if (descriptor != [NSNull null]) replacements[name] = descriptor;
+  }
+  SEL selector = @selector(fontWithName:size:);
+  Method method = class_getClassMethod([UIFont class], selector);
+  if (!replacements.count || !method) { report(@"font", @"Refused: no usable font file"); return; }
+  auto original = reinterpret_cast<UIFont *(*)(id, SEL, NSString *, CGFloat)>(method_getImplementation(method));
+  method_setImplementation(method, imp_implementationWithBlock(^UIFont *(id self, NSString *name, CGFloat size) {
+    UIFontDescriptor *descriptor = name ? replacements[name] : nil;
+    UIFont *font = descriptor ? [UIFont fontWithDescriptor:descriptor size:size] : nil;
+    return font ?: original(self, selector, name, size);
+  }));
+  report(@"font", [NSString stringWithFormat:@"%lu of Discord's fonts replaced", (unsigned long)replacements.count]);
+}
+
 __attribute__((constructor)) void start() {
   @autoreleasepool {
     diagnosticLock = [NSLock new];
@@ -1001,6 +1036,10 @@ __attribute__((constructor)) void start() {
     if (!safeMode) {
       Crumb crumb(@"coloring messages");
       colorMessages();
+    }
+    if (!safeMode) {
+      Crumb crumb(@"loading the selected font");
+      replaceFonts();
     }
     install();
     guardStartup();

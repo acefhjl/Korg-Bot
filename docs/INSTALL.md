@@ -27,7 +27,7 @@ Python packaging requires Python 3.11+. These are the verification commands; the
 
 The local build produces:
 
-- `dist/korg.js`: the thirteen runtime modules in a fixed order, syntax-checked as JavaScript.
+- `dist/korg.js`: the fourteen runtime modules in a fixed order, syntax-checked as JavaScript.
 - `dist/manifest.json`: `KorgOriginalRuntime` identity, per-source SHA-256 hashes, `plugins: []`, and `dependencies: []`.
 
 No Rain source, upstream lockfile, plugin implementation, runtime library, or Hermes compiler is downloaded. The verifier checks that the output exactly matches the hashed local inputs. These checks establish build contents, not iPhone behavior.

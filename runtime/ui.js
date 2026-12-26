@@ -301,7 +301,9 @@
             accessibilityState: { disabled: state.busy, selected: Boolean(props.selected) },
             style: { minHeight: 52, paddingHorizontal: 16, flexDirection: "row", alignItems: "center" },
         }, props.dot ? React.createElement(Native.View, { style: { width: 20, height: 20, borderRadius: 10, marginRight: 14, backgroundColor: props.dot } }) : null,
-        React.createElement(Native.Text, { style: { flex: 1, color: props.danger ? "#F2555A" : palette.text, fontSize: 16 } }, props.title),
+        React.createElement(Native.View, { style: { flex: 1, paddingVertical: props.detail ? 10 : 0 } },
+            React.createElement(Native.Text, { style: { color: props.danger ? "#F2555A" : palette.text, fontSize: 16 } }, props.title),
+            props.detail ? React.createElement(Text, { muted: true }, props.detail) : null),
         props.mark ? React.createElement(Native.Text, { style: { color: props.selected ? palette.text : palette.muted, fontSize: 20 } }, props.mark) : null);
     }
     function PluginRow({ item }) {
@@ -335,11 +337,20 @@
         const folder = last !== undefined && !last.includes(".") && path === url;
         return { url: folder && last ? `${url}/` : url, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
     }
+    async function addFont(source) {
+        if (!K.looks || source.kind !== "manifest" || source.url.endsWith("/")) return false;
+        const response = await fetch(source.url);
+        let font = null;
+        try { font = K.looks.parseFont(JSON.parse(await response.text())); } catch { /* Not JSON, so not a font. */ }
+        if (font) await K.looks.selectFont(font);
+        return Boolean(font);
+    }
     async function addFrom(link) {
         const source = pluginSource(link);
         // Themes and plugins share the box: a JSON file that holds colors is a theme.
         const theme = source.url.endsWith("/") || !K.discordThemes ? null : await K.discordThemes.install(source.url);
         if (theme) await K.discordThemes.select(theme.id);
+        else if (await addFont(source)) return "Font added. Close Discord and open it again to see it.";
         else await K.plugins.install(source.url, { kind: source.kind });
         return theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch.";
     }
@@ -348,7 +359,8 @@
     function browse(kind) {
         update({ catalog: { kind, items: null, error: null, query: "", shown: PAGE }, notice: null, failed: false });
         const show = change => { if (state.catalog && state.catalog.kind === kind) update({ catalog: { ...state.catalog, ...change } }); };
-        K.catalog.load(kind).then(items => show({ items }), error => show({ error: String(error && error.message || error) }));
+        const list = kind === "icons" ? K.looks.iconPacks() : kind === "fonts" ? Promise.resolve(K.looks.fonts()) : K.catalog.load(kind);
+        list.then(items => show({ items }), error => show({ error: String(error && error.message || error) }));
     }
     function CatalogRow({ item, kind, installed }) {
         const palette = colors();
@@ -366,6 +378,24 @@
                 item.description ? React.createElement(Text, { muted: true }, item.description) : null,
                 caution ? React.createElement(Text, { muted: true, style: { color: "#F0B232" } }, caution) : null),
             installed ? React.createElement(Native.Text, { style: { color: palette.muted, fontSize: 15 } }, "Added") : React.createElement(Button, { title: "Add", onPress: add }));
+    }
+    // Icon packs and fonts: one choice each, with Discord's own at the top.
+    function Choices() {
+        const { kind, items, error } = state.catalog;
+        const looks = K.looks.status();
+        const icons = kind === "icons";
+        const selected = icons ? looks.icons : looks.font;
+        const choose = item => perform(() => icons ? K.looks.selectIcons(item) : K.looks.selectFont(item), "Close Discord and open it again to see the change.");
+        const rows = [null, ...(items || [])];
+        if (selected && items && !items.some(item => item.name === selected)) rows.splice(1, 0, { name: selected, added: true });
+        return React.createElement(Native.ScrollView || Native.View, Native.ScrollView ? { showsVerticalScrollIndicator: false } : null,
+            React.createElement(Button, { title: "Back", onPress: () => update({ catalog: null, notice: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
+            state.busy ? React.createElement(Text, { muted: true, style: { marginBottom: 16 } }, "Downloading…")
+                : state.notice ? React.createElement(Text, { style: { marginBottom: 16, ...(state.failed ? { color: "#F2555A" } : null) } }, state.notice) : null,
+            React.createElement(Section, { title: icons ? "Icon packs" : "Fonts", note: icons ? "Other people made these. Icons a pack doesn't have stay Discord's, and the pictures load from the internet the first time you see them." : "To use another font, paste its link under Add from a link." },
+                rows.map(item => React.createElement(Row, { key: item ? item.name : "none", title: item ? item.name : icons ? "Discord's own icons" : "Discord's own font", detail: item ? item.description : null,
+                    selected: item ? item.name === selected : !selected, mark: (item ? item.name === selected : !selected) ? "✓" : "", onPress: item && item.added ? undefined : () => choose(item) })),
+                error ? React.createElement(Row, { key: "error", title: `${error}. Try again`, onPress: () => browse(kind) }) : !items ? React.createElement(Text, { key: "loading", muted: true, style: { padding: 16 } }, "Loading…") : null));
     }
     function Catalog() {
         const palette = colors();
@@ -407,7 +437,7 @@
         if (pluginSettings) return React.createElement(View, { style: { flex: 1 } },
             React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
             typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)));
-        if (current.catalog && K.catalog) return React.createElement(Catalog);
+        if (current.catalog) return React.createElement(current.catalog.kind === "icons" || current.catalog.kind === "fonts" ? Choices : Catalog);
         const add = () => perform(async () => {
             const added = await addFrom(state.url);
             update({ url: "", added });
@@ -429,7 +459,9 @@
                 } }) : null) : null,
             K.catalog ? React.createElement(Section, { title: "Find more" },
                 React.createElement(Row, { title: "Browse plugins", mark: "›", onPress: () => browse("plugins") }),
-                K.discordThemes ? React.createElement(Row, { title: "Browse themes", mark: "›", onPress: () => browse("themes") }) : null) : null,
+                K.discordThemes ? React.createElement(Row, { title: "Browse themes", mark: "›", onPress: () => browse("themes") }) : null,
+                K.looks ? React.createElement(Row, { title: "Icon packs", mark: "›", onPress: () => browse("icons") }) : null,
+                K.looks ? React.createElement(Row, { title: "Fonts", mark: "›", onPress: () => browse("fonts") }) : null) : null,
             React.createElement(Section, { title: "Add from a link", note: "Works with Vendetta and Bunny links. A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
                 Native.TextInput ? React.createElement(View, { style: { padding: 16 } },
                     React.createElement(Native.TextInput, { value: current.url, editable: !current.busy, onChangeText: url => { if (!state.busy) update({ url }); },
@@ -675,6 +707,7 @@
             subscriptions = true;
             K.plugins.subscribe(plugins => update({ plugins }));
             if (K.discordThemes) K.discordThemes.subscribe(() => update({}));
+            if (K.looks) K.looks.subscribe(() => update({}));
             if (typeof K.themes.subscribe === "function") K.themes.subscribe((palette, theme) => notifyTheme(palette, theme));
         }
         // At boot this finds nothing and costs nothing; when called later it looks for anything still missing.

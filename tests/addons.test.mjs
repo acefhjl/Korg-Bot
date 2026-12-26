@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { test } from "node:test";
 
-const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "plugins", "catalog"];
+const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "looks", "plugins", "catalog"];
 const sources = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(new URL(`../runtime/${name}.js`, import.meta.url), "utf8")])));
 const plain = value => JSON.parse(JSON.stringify(value));
 const STATE = "korg:korg.discord.themes:state";
@@ -26,7 +26,8 @@ function start({ disk = new Map(), responses = {}, timers = [] } = {}) {
     const context = vm.createContext({
         console, URL, TextEncoder, AbortController, __r: require, __d: define,
         setTimeout: (callback, delay) => timers.push({ callback, delay }), clearTimeout() {},
-        fetch: async url => ({ ok: url in responses, status: url in responses ? 200 : 404, url, headers: { get: () => null }, text: async () => responses[url] }),
+        fetch: async url => ({ ok: url in responses, status: url in responses ? 200 : 404, url, headers: { get: () => null }, text: async () => responses[url], blob: async () => ({ size: responses[url].length, content: responses[url] }) }),
+        FileReader: class { readAsDataURL(blob) { this.result = `data:font/ttf;base64,${Buffer.from(blob.content).toString("base64")}`; Promise.resolve().then(() => this.onload()); } },
         __KORG_NATIVE__: { report() {}, storage(operation, key, value) {
             if (operation === "get") return disk.has(key) ? disk.get(key) : undefined;
             if (operation === "set") disk.set(key, value); else if (operation === "remove") disk.delete(key); else return JSON.stringify([...disk.keys()]);
@@ -180,4 +181,40 @@ test("the catalog lists usable entries, working ones first, and tries again afte
     const items = await K.catalog.load("plugins");
     assert.deepEqual(plain(items.map(item => [item.name, item.status, item.authors])), [["Good", "working", "Bo"], ["Broken", "broken", "Ann"]]);
     assert.deepEqual(plain(K.catalog.search(items, "bo COUNTS").map(item => item.name)), ["Good"]);
+});
+
+test("an icon pack replaces only the icons it has, from the next start", async () => {
+    const responses = {
+        "https://raw.githubusercontent.com/nexpid/ThemesPlus/main/iconpacks/list.json": JSON.stringify({ list: [
+            { id: "p", name: "Pack", load: "https://raw.githubusercontent.com/me/icons/main/Packs/One/", suffix: "@2x", credits: { authors: [{ name: "Ann" }] } }, { id: "x", name: "Elsewhere", load: "https://example.test/x/" }] }),
+        "https://api.github.com/repos/me/icons/git/trees/main:Packs/One?recursive=1": JSON.stringify({ tree: [{ type: "blob", path: "images/native/ic a@2x.png" }, { type: "blob", path: "readme.md" }, { type: "tree", path: "images" }] }),
+    };
+    const host = start({ responses });
+    const packs = await host.K.looks.iconPacks();
+    assert.deepEqual(plain(packs.map(pack => pack.name)), ["Pack"]);
+    await host.K.looks.selectIcons(packs[0]);
+    assert.equal(host.K.looks.status().restartNeeded, true);
+    const next = start({ disk: host.disk });
+    let transform;
+    const resolve = Object.assign(() => {}, { addCustomSourceTransformer(callback) { transform = callback; } });
+    next.publish(80, { default: resolve });
+    const asset = { type: "png", httpServerLocation: "/assets/images/native", name: "ic a", width: 24, height: 20 };
+    assert.deepEqual(plain(transform({ asset })), { __packager_asset: true, uri: "https://raw.githubusercontent.com/me/icons/main/Packs/One/images/native/ic%20a@2x.png", width: 24, height: 20, scale: 1 });
+    assert.equal(transform({ asset: { ...asset, name: "other" } }), null);
+    assert.equal(next.K.looks.status().restartNeeded, false);
+    await next.K.looks.selectIcons(null);
+    assert.equal(next.disk.has("korg.icons:selected"), false);
+});
+
+test("a font is saved once per file for the loader, and a failed download changes nothing", async () => {
+    const host = start({ responses: { "https://example.test/r.ttf": "regular" } });
+    const { looks } = host.K;
+    assert.equal(looks.parseFont(themeA), null);
+    const font = looks.parseFont({ spec: 1, name: "Mine", main: { "ggsans-Normal": "https://example.test/r.ttf", "ggsans-Medium": "https://example.test/r.ttf", "ggsans-Bold": "http://example.test/b.ttf" } });
+    await looks.selectFont(font);
+    assert.deepEqual(JSON.parse(host.disk.get("korg.font:files")), { files: [Buffer.from("regular").toString("base64")], names: { "ggsans-Normal": 0, "ggsans-Medium": 0 } });
+    await assert.rejects(looks.selectFont({ name: "Gone", main: { "ggsans-Normal": "https://example.test/gone.ttf" } }), /404/);
+    assert.equal(looks.status().font, "Mine");
+    await looks.selectFont(null);
+    assert.equal(host.disk.has("korg.font:files"), false);
 });
