@@ -92,6 +92,9 @@
             function wrapHandler(handler) {
                 if (typeof handler !== "function" || handler.__korgWrapped) return handler;
                 const wrapped = function (error, isFatal) {
+                    // Metro reports a module that fails to load as a fatal error. While Korg is trying modules on behalf of a
+                    // plugin that is an expected outcome, not a crash.
+                    if (K.quiet > 0) { K.quietError = error; return undefined; }
                     K.reportError(isFatal ? "Uncaught fatal error" : "Uncaught error", error);
                     return handler.apply(this, arguments);
                 };

@@ -325,12 +325,14 @@
                     return perform(async () => { await K.plugins.remove(item.id); update({ removing: null, openPlugin: null }); }, `${item.name} was removed.`);
                 } })) : null);
     }
-    // A plugin link names a script, a manifest file, or the folder that holds a manifest.
+    // A plugin link names a script, a manifest file, or the folder that holds a manifest. People often drop the slash
+    // that ends a folder's link, so a last part without a file extension is taken for a folder.
     function pluginSource(link) {
         const url = link.trim();
-        const path = url.split(/[?#]/)[0];
-        if (path.endsWith("/")) return { url: `${path}manifest.json${url.slice(path.length)}`, kind: "manifest" };
-        return { url, kind: /\.json$/i.test(path) ? "manifest" : "bundle" };
+        const [path] = url.split(/[?#]/);
+        const last = path.split("/").slice(3).pop();
+        const folder = last !== undefined && !last.includes(".") && path === url;
+        return { url: folder && last ? `${url}/` : url, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
     }
     function close() { if (!state.busy) update({ visible: false, settingsId: null }); }
     function open() { update({ visible: true }); }

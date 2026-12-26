@@ -102,8 +102,11 @@
         try { return Boolean(JSON.parse(text)); } catch { return false; }
     }
     async function resolveSource(input, kind) {
-        const url = validHttps(input);
+        let url = validHttps(input);
         if (kind !== "bundle" && kind !== "manifest") throw new Error("Choose a bundle URL or a manifest URL");
+        // Vendetta plugins are linked by their folder.
+        const [path] = url.split(/[?#]/);
+        if (path.endsWith("/")) { url = `${path}manifest.json${url.slice(path.length)}`; kind = "manifest"; }
         const result = await fetchText(url, MAX_SOURCE);
         // A link need not say what it leads to. A JSON object is never a plugin script, so it is a manifest.
         if (kind === "bundle" && !isJsonObject(result.text)) {
@@ -114,7 +117,8 @@
         const bundle = await fetchText(resolveRelative(result.url, manifest.main || "index.js"), MAX_SOURCE);
         return { ...bundle, name: manifest.name.trim(), description: typeof manifest.description === "string" ? manifest.description : "", manifestUrl: result.url, manifest };
     }
-    function evaluate(source, api) {
+    function evaluate(item, api) {
+        const source = item.source;
         const module = { exports: {} };
         const requirePlugin = name => {
             if (name === "react" || name === "react-native") {
@@ -122,7 +126,7 @@
                 return provided || K.metro.common[name === "react" ? "React" : "ReactNative"];
             }
             if (name === "vendetta" || name === "bunny") return api[name];
-            const match = /^@(vendetta|bunny)\/(metro(?:\/common)?|patcher|storage|logger|ui(?:\/components)?|plugin)$/.exec(name);
+            const match = /^@(vendetta|bunny)\/(metro(?:\/common)?|patcher|storage|logger|ui(?:\/(?:components|toasts|alerts|assets))?|plugin|plugins|utils|constants|commands|debug)$/.exec(name);
             if (match) {
                 const parts = match[2].split("/");
                 const target = api[match[1]][parts[0]];
@@ -132,7 +136,9 @@
         };
         let compiled;
         let expression = true;
-        try { compiled = new Function("vendetta", "bunny", "module", "exports", "require", `return (${source}\n);`); }
+        // Vendetta bundles are one expression, usually ended by a semicolon and sometimes a source map comment.
+        const body = source.replace(/;\s*(?:\/\/[^\n]*\s*)*$/, "");
+        try { compiled = new Function("vendetta", "bunny", "module", "exports", "require", `return (${body}\n);`); }
         catch (error) {
             // Only compilation may fall back. A SyntaxError thrown by plugin code must run once.
             if (!(error instanceof SyntaxError)) throw error;
@@ -142,6 +148,8 @@
         const result = compiled(api.vendetta, api.bunny, module, module.exports, requirePlugin);
         let value = expression && result != null ? result : module.exports;
         if (value && value.default) value = value.default;
+        // Some bundles wrap the plugin in a function that returns it.
+        if (typeof value === "function" && value.length === 0 && item.manifestUrl) { const made = value(); value = made && made.default || made || {}; }
         if (typeof value === "function") value = { onLoad: value };
         if (!value || typeof value !== "object") throw new Error("Plugin bundle must export an object or lifecycle function");
         return value;
@@ -150,20 +158,28 @@
         try {
             if (typeof scope.unpatchAll === "function") scope.unpatchAll();
             else if (scope.patcher && typeof scope.patcher.unpatchAll === "function") scope.patcher.unpatchAll();
+            if (typeof scope.dispose === "function") scope.dispose();
         } catch (error) { K.log.error("Plugin patch cleanup failed", error); }
     }
     async function start(item) {
         if (active.has(item.id)) return;
         const scope = K.createCompatibility(item.id);
+        const session = K.vendetta ? K.vendetta.createForPlugin(item, scope) : null;
+        if (session) scope.dispose = session.dispose;
         try {
-            const vendetta = scope.vendetta || scope;
-            const bunny = scope.bunny || scope;
-            const ownStorage = await (scope.storage || vendetta.storage).createStorage("settings", { defaults: {} });
+            const vendetta = session ? session.api : scope.vendetta || scope;
+            const bunny = session ? session.api : scope.bunny || scope;
+            const disk = scope.storage && scope.storage.AsyncStorage;
+            const ownStorage = session ? await K.vendetta.createStorage({
+                get: async () => JSON.parse(await disk.getItem("settings") || "{}"),
+                set: value => disk.setItem("settings", JSON.stringify(value)),
+            }) : await (scope.storage || vendetta.storage).createStorage("settings", { defaults: {} });
             for (const api of new Set([vendetta, bunny])) {
                 api.plugin = { id: item.id, manifest: item.manifest || { name: item.name, description: item.description }, options: item.options || {}, storage: ownStorage };
             }
-            const plugin = evaluate(item.source, { vendetta, bunny });
+            const plugin = evaluate(item, { vendetta, bunny });
             if (typeof plugin.onLoad === "function") await plugin.onLoad();
+            item.partial = Boolean(session && session.missing.length);
             active.set(item.id, { plugin, scope });
         } catch (error) { cleanup(scope); if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, error); throw error; }
     }
