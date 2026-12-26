@@ -181,12 +181,27 @@
         later = later.then(work).catch(error => K.log.error("A plugin could not change another one", error));
         return Promise.resolve();
     }
+    // Old plugins often need one thing Discord has since removed, next to others that are still there. When a plugin stops
+    // on something it could not find, it is started once more with harmless stand-ins for what is gone.
     async function start(item) {
         if (active.has(item.id)) return;
+        const first = await attempt(item, false);
+        if (!first.error) return;
+        let error = first.error;
+        if (first.lookedInVain && error instanceof TypeError) {
+            const second = await attempt(item, true);
+            if (!second.error) return;
+            if (!second.used) error = new Error("This plugin needs parts of Discord that no longer exist", { cause: error });
+        }
+        if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, first.error);
+        throw error;
+    }
+    async function attempt(item, lenient) {
         const scope = K.createCompatibility(item.id);
-        const session = K.vendetta ? K.vendetta.createForPlugin(item, scope) : null;
+        const session = K.vendetta ? K.vendetta.createForPlugin(item, scope, lenient) : null;
         if (session) scope.dispose = session.dispose;
         try {
+            if (session) K.vendetta.shareReact();
             const vendetta = session ? session.api : scope.vendetta || scope;
             const bunny = session ? session.api : scope.bunny || scope;
             const disk = scope.storage && scope.storage.AsyncStorage;
@@ -201,11 +216,16 @@
             const plugin = await inHook(async () => {
                 const made = evaluate(item, { vendetta, bunny });
                 if (typeof made.onLoad === "function") await made.onLoad();
+                if (lenient && !session.found.used) throw new Error("Nothing the plugin changes is left");
                 return made;
             });
             item.partial = Boolean(session && session.missing.length);
             active.set(item.id, { plugin, scope });
-        } catch (error) { cleanup(scope); if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, error); throw error; }
+            return {};
+        } catch (error) {
+            cleanup(scope);
+            return { error, lookedInVain: Boolean(session && session.found.nothing), used: session ? session.found.used : 0 };
+        }
         finally { if (K.recovery) K.recovery.starting(null); }
     }
     async function stop(item) {

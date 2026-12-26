@@ -82,6 +82,13 @@
         const title = () => "Korg";
         return { type: "route", title, useTitle: title, parent: null, screen: { route: SETTINGS_ROW, getComponent: () => SettingsPage } };
     }
+    // Plugins open pages of their own by going to one of these names with `title` and `render`.
+    const CUSTOM_PAGES = ["VendettaCustomPage", "BUNNY_CUSTOM_PAGE"];
+    function CustomPage({ route, navigation }) {
+        const { title, render: Page, ...options } = route && route.params || {};
+        React.useEffect(() => { if (navigation && navigation.setOptions) navigation.setOptions({ ...options, title: title || "" }); }, []);
+        return Page ? React.createElement(K.vendetta.components.ErrorBoundary, null, React.createElement(React.Suspense, { fallback: null }, React.createElement(Page))) : null;
+    }
     // The config Discord sees is always the same object, updated in place: a plugin that wraps
     // SETTING_RENDERER_CONFIG itself keeps a reference and spreads it on every read, so later rows must land in it.
     function adoptSettingRenderers(module, config) {
@@ -94,6 +101,7 @@
                 Object.keys(live).forEach(key => { delete live[key]; });
                 Object.assign(live, original);
                 live[SETTINGS_ROW] = settingsRow();
+                CUSTOM_PAGES.forEach(name => { live[name] = { type: "route", title: () => "", useTitle: () => "", parent: null, screen: { route: name, getComponent: () => CustomPage } }; });
             } catch (error) { noteSettings(`settings row failed: ${String(error && error.message || error)}`); }
         }
         rebuild();

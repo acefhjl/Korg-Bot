@@ -391,3 +391,49 @@ test("a patch that hides the original's error behind its own still lets that err
     assert.throws(() => target.run(), /original/);
     assert.equal(calls, 1);
 });
+
+test("a plugin that needs one part Discord removed still starts with the rest, and one that needs only that says so", async () => {
+    const lost = 'const { Gone } = vendetta.metro.findByProps("Gone"); vendetta.patcher.after("type", Gone, () => {});';
+    const [some, none] = ["https://example.test/some.js", "https://example.test/none.js"];
+    const host = start({ responses: {
+        [some]: `({ onLoad() { const target = vendetta.metro.findByProps("sendThing"); vendetta.patcher.after("sendThing", target, (_args, result) => result + 1); ${lost} this.drawn = React.createElement(Gone); } })`,
+        [none]: `({ onLoad() { ${lost} } })`,
+    } });
+    host.publish(2, host.React);
+    const target = { sendThing: value => value };
+    host.publish(8, target);
+    const { plugins } = host.K;
+    const { id } = await plugins.install(some);
+    await plugins.setEnabled(id, true);
+    assert.equal(target.sendThing(1), 2, "patched once, although the plugin was started twice");
+    assert.equal(plugins.list()[0].partial, true);
+    await plugins.setEnabled(id, false);
+    assert.equal(target.sendThing(1), 1);
+    const other = await plugins.install(none);
+    await assert.rejects(plugins.setEnabled(other.id, true), /no longer exist/);
+});
+
+test("names Discord moved apart or replaced still answer plugins, and patches reach the real module", () => {
+    const host = start();
+    host.publish(2, host.React);
+    const colors = { TEXT_DEFAULT: { id: 1 }, BACKGROUND_BASE_LOW: { id: 2 } };
+    host.publish(5, { SemanticColor: {}, default: { colors, internal: { resolveSemanticColor: () => "#123456" } } });
+    const group = { TableRowGroup() {} };
+    const icon = { TableRowIcon() {} };
+    const [guild, close] = [{ transitionToGuild: value => value }, { getHeaderCloseButton: () => "x" }];
+    [group, icon, guild, close, { Navigator() {} }].forEach((exports, index) => host.publish(30 + index, exports));
+    const { api, missing } = host.K.vendetta.createForPlugin({ id: "t", name: "t" }, host.K.createCompatibility("t"));
+    assert.equal(api.ui.semanticColors.TEXT_NORMAL, colors.TEXT_DEFAULT);
+    assert.deepEqual(Object.keys(colors), ["TEXT_DEFAULT", "BACKGROUND_BASE_LOW"], "Discord's own list of colors looks the same");
+    const parts = api.metro.findByProps("TableRowGroup");
+    assert.equal(parts.TableRowGroup, group.TableRowGroup);
+    const drawn = parts.TableRowIcon({ variant: "blurple", source: 1 });
+    assert.deepEqual([drawn.type, drawn.props.variant, drawn.props.source], [icon.TableRowIcon, "default", 1]);
+    const both = api.metro.findByProps("transitionToGuild", "getHeaderCloseButton");
+    const stop = api.patcher.after("transitionToGuild", both, (_args, result) => result * 2);
+    assert.equal(guild.transitionToGuild(2), 4);
+    stop();
+    assert.equal(api.metro.findByProps("getRenderCloseButton").getRenderCloseButton(), "x");
+    assert.equal(typeof api.metro.findByName("Navigator"), "function");
+    assert.deepEqual(plain(missing), []);
+});

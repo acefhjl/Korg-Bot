@@ -566,7 +566,8 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     assert.equal(config.KORG_SETTINGS.useTitle(), "Korg");
     assert.equal(config.KORG_SETTINGS.parent, null);
     assert.equal(config.KORG_SETTINGS.screen.route, "KORG_SETTINGS");
-    assert.deepEqual(Object.keys(config), ["ACCOUNT", "KORG_SETTINGS"], "Korg adds exactly one row");
+    assert.deepEqual(Object.keys(config), ["ACCOUNT", "KORG_SETTINGS", "VendettaCustomPage", "BUNNY_CUSTOM_PAGE"], "one row, and the two pages plugins open by name");
+    assert.equal(config.VendettaCustomPage.screen.route, "VendettaCustomPage");
     // The root settings list is the one that names Discord's ACCOUNT row.
     const sections = [
         { label: "Account", title: "Account", settings: ["ACCOUNT"] },

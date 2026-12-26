@@ -52,6 +52,7 @@
         for (const error of K.errors || []) add("error", [error.text || error.message || error]);
     }
     async function run(code) {
+        K.vendetta.shareReact();
         if (!api) api = K.vendetta.createForPlugin({ id: "korg-console", name: "Console" }, K.createCompatibility("korg-console")).api;
         add("input", [code]);
         try {

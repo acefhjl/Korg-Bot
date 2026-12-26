@@ -142,11 +142,50 @@
         storeName: name => value => typeof value.getName === "function" && value.getName.length === 0 && value.getName() === name,
     };
     const findByProps = (...props) => find(filters.props(props), { key: `props:${props.join()}` });
+    // Discord split modules that plugins know as one. A gathered module reads each name from where it lives now, and
+    // `homes` remembers that place, so patching the gathered module patches the real one.
+    const homes = new WeakMap();
+    function gather(owners, names = {}, base = null) {
+        const module = Object.create(base);
+        getters(module, Object.fromEntries(Object.keys(owners).map(name => [name, () => { const owner = owners[name](); return owner ? owner[names[name] || name] : undefined; }])));
+        homes.set(module, name => {
+            const owner = owners[name] ? owners[name]() : base;
+            return owner ? [names[name] || name, owner] : null;
+        });
+        return module;
+    }
+    const DESIGN_PARTS = ["TableRow", "TableRowGroup", "TableRowIcon", "TableRowArrow", "TableRowGroupTitle", "TableRowTrailingText", "TableSwitchRow", "TableCheckboxRow", "TableRadioGroup", "TableRadioRow",
+        "Stack", "Card", "SegmentedControl", "SegmentedControlPages", "useSegmentedControlState", "RowButton", "IconButton", "FloatingActionButton", "ContextMenu", "ActionSheet", "TextField", "TextArea", "Slider", "PressableScale", "BottomSheetScrollView"];
+    // One object for each module a design part was found in, so asking twice gives the same answer.
+    const designs = new Map();
+    function designParts(found) {
+        if (designs.has(found)) return designs.get(found);
+        const module = gather(Object.fromEntries(DESIGN_PARTS.filter(name => !found || !found[name]).map(name => [name, () => findByProps(name)])), {}, found || null);
+        Object.defineProperty(module, "TableRowIcon", { configurable: true, enumerable: true, get: rowIcon });
+        designs.set(found, module);
+        return module;
+    }
+    // Discord's row icon fails on a color variant it no longer has, such as "blurple".
+    const ICON_VARIANTS = ["default", "translucent", "secondary", "danger", "playstation", "xbox", "statusOffline", "statusDND", "statusIdle", "statusOnline"];
+    const rowIcon = memo(() => {
+        const module = findByProps("TableRowIcon");
+        if (!module) return undefined;
+        return function TableRowIcon(props) { return element(module.TableRowIcon, ICON_VARIANTS.includes(props.variant) ? props : { ...props, variant: "default" }); };
+    });
+    // Several names that no longer share a module are gathered, but only when every one of them still exists.
+    function together(props) {
+        const owner = name => name === "openURL" ? url() : findByProps(name);
+        if (!props.every(owner)) return undefined;
+        return gather(Object.fromEntries(props.map(name => [name, () => owner(name)])));
+    }
     // Names that moved since a plugin was written, answered with what replaced them.
     function findForPlugin(...props) {
         if (props.includes("meta") && (props.includes("colors") || props.includes("SemanticColor"))) resolver();
         if (props.includes("openURL") && props.includes("openDeeplink")) return url();
         const found = findByProps(...props);
+        if (props.some(name => DESIGN_PARTS.includes(name)) && !props.includes("ActionSheetTitleHeader")) return designParts(found);
+        if (props.length === 1 && props[0] === "getRenderCloseButton" && !found) return gather({ getRenderCloseButton: () => findByProps("getHeaderCloseButton") }, { getRenderCloseButton: "getHeaderCloseButton" });
+        if (!found && props.length > 1 && !props.includes("ActionSheetTitleHeader")) return together(props);
         if (found || !props.includes("ActionSheetTitleHeader")) return found;
         const sheet = findByProps("ActionSheetRow", "BottomSheetTitleHeader");
         return sheet && { ...Object.fromEntries(props.map(name => [name, sheet[name]])), ActionSheet: sheet.ActionSheet, ActionSheetRow: sheet.ActionSheetRow, ActionSheetTitleHeader: sheet.BottomSheetTitleHeader,
@@ -154,7 +193,13 @@
     }
     function named(kind) {
         return {
-            one: (name, defaultExport = true) => find(filters[kind](name), { key: `${kind}:${name}:${defaultExport}`, raw: !defaultExport }),
+            one(name, defaultExport = true) {
+                const found = find(filters[kind](name), { key: `${kind}:${name}:${defaultExport}`, raw: !defaultExport });
+                if (found || !defaultExport || kind !== "name") return found;
+                // It used to be a module's only export and is now one of several.
+                const module = findByProps(name);
+                return module ? module[name] : undefined;
+            },
             all: (name, defaultExport = true) => findAll(filters[kind](name), { raw: !defaultExport }),
         };
     }
@@ -184,9 +229,31 @@
 
     // ---- Colors and styles --------------------------------------------------------------------------------------------
     const tokens = memo(() => findByProps("SemanticColor"));
+    // Names Discord dropped and the closest one it has now. Plugins read them from Discord's own table, so they go in there.
+    const OLD_COLORS = {
+        TEXT_NORMAL: "TEXT_DEFAULT", TEXT_DANGER: "TEXT_FEEDBACK_CRITICAL", TEXT_POSITIVE: "TEXT_FEEDBACK_POSITIVE", TEXT_WARNING: "TEXT_FEEDBACK_WARNING", HEADER_PRIMARY: "TEXT_STRONG", HEADER_SECONDARY: "TEXT_SUBTLE",
+        INTERACTIVE_NORMAL: "INTERACTIVE_ICON_DEFAULT", INTERACTIVE_HOVER: "INTERACTIVE_ICON_HOVER", INTERACTIVE_ACTIVE: "INTERACTIVE_ICON_ACTIVE",
+        BACKGROUND_PRIMARY: "BACKGROUND_BASE_LOWER", BACKGROUND_SECONDARY: "BACKGROUND_BASE_LOW", BACKGROUND_SECONDARY_ALT: "BACKGROUND_BASE_LOWEST", BACKGROUND_TERTIARY: "BACKGROUND_BASE_LOWEST", BACKGROUND_FLOATING: "BACKGROUND_SURFACE_HIGH",
+        BACKGROUND_MOBILE_PRIMARY: "BACKGROUND_BASE_LOWER", BACKGROUND_MOBILE_SECONDARY: "BACKGROUND_BASE_LOW", BACKGROUND_MODIFIER_ACCENT: "BORDER_SUBTLE", BACKGROUND_MODIFIER_HOVER: "BACKGROUND_MOD_SUBTLE",
+        BACKGROUND_MODIFIER_ACTIVE: "BACKGROUND_MOD_NORMAL", BACKGROUND_MODIFIER_SELECTED: "BACKGROUND_MOD_STRONG", BG_BASE_PRIMARY: "BACKGROUND_BASE_LOWER", BG_BASE_SECONDARY: "BACKGROUND_BASE_LOW", BG_BASE_TERTIARY: "BACKGROUND_BASE_LOWEST",
+        BG_MOD_FAINT: "BACKGROUND_MOD_MUTED", BG_MOD_SUBTLE: "BACKGROUND_MOD_SUBTLE", BG_MOD_STRONG: "BACKGROUND_MOD_STRONG", BG_SURFACE_OVERLAY: "BACKGROUND_SURFACE_HIGH", BG_SURFACE_RAISED: "BACKGROUND_SURFACE_HIGHEST",
+        CARD_PRIMARY_BG: "CARD_BACKGROUND_DEFAULT", DEPRECATED_CARD_BG: "CARD_BACKGROUND_DEFAULT", DEPRECATED_QUICKSWITCHER_INPUT_BACKGROUND: "INPUT_BACKGROUND_DEFAULT", INPUT_BACKGROUND: "INPUT_BACKGROUND_DEFAULT",
+        INPUT_PLACEHOLDER_TEXT: "INPUT_PLACEHOLDER_TEXT_DEFAULT", CHANNELTEXTAREA_BACKGROUND: "INPUT_BACKGROUND_DEFAULT", REDESIGN_BUTTON_PRIMARY_BACKGROUND: "INTERACTIVE_ACCENT_BACKGROUND_DEFAULT", ANDROID_RIPPLE: "MOBILE_ANDROID_BUTTON_BACKGROUND_RIPPLE",
+    };
+    let namesAdded = false;
+    function addOldColors(colors) {
+        if (namesAdded || !colors) return;
+        namesAdded = true;
+        for (const name of Object.keys(OLD_COLORS)) {
+            if (colors[name] || !colors[OLD_COLORS[name]]) continue;
+            // Hidden, so that code listing every color still sees Discord's own.
+            try { Object.defineProperty(colors, name, { value: colors[OLD_COLORS[name]], configurable: true, writable: true, enumerable: false }); } catch { return; }
+        }
+    }
     function resolver() {
         const module = tokens();
         if (!module || !module.default) return undefined;
+        addOldColors(module.default.colors);
         // Discord renamed `meta` to `internal`; plugins still ask for `meta`.
         // They also resolve colors that no longer exist, which Discord's own function throws on.
         if (!module.default.meta) {
@@ -567,21 +634,62 @@
         unload() {},
     };
     getters(root.metro, { modules: () => Object.fromEntries(K.metro.table) });
-    getters(root.ui, { semanticColors: () => tokens().default.colors, rawColors: () => tokens().default.unsafe_rawColors });
+    getters(root.ui, { semanticColors: () => { resolver(); return tokens().default.colors; }, rawColors: () => tokens().default.unsafe_rawColors });
     getters(root.plugins, { plugins: () => Object.fromEntries(K.plugins.list().map(item => [item.inputUrl, listed(item)])) });
 
-    // One plugin's view of the API. What it registers is remembered, so turning it off leaves nothing behind.
-    function createForPlugin(item, scope) {
+    // Stands for a part of Discord that is gone: it can be read, called, patched and drawn, and does nothing.
+    const STAND_IN = Symbol("korg.standIn");
+    const REACT_READS = new Set(["then", "$$typeof", "defaultProps", "propTypes", "contextType", "contextTypes", "childContextTypes", "getDerivedStateFromProps", "getDerivedStateFromError", "displayName", "name", "length", "toJSON"]);
+    function standIn() {
+        const parts = new Map();
+        return new Proxy(function () { return null; }, {
+            get(target, key) {
+                if (key === STAND_IN) return true;
+                if (typeof key === "symbol" || REACT_READS.has(key)) return undefined;
+                if (Object.prototype.hasOwnProperty.call(target, key) && key !== "prototype") return target[key];
+                if (!parts.has(key)) parts.set(key, standIn());
+                return parts.get(key);
+            },
+        });
+    }
+    const isStandIn = value => typeof value === "function" && value[STAND_IN] === true;
+
+    // Vendetta puts these two on the global object, and most plugins draw with them.
+    function shareReact() {
+        const modules = { React: react, ReactNative: reactNative };
+        for (const name of Object.keys(modules)) {
+            if (globalThis[name]) continue;
+            try { globalThis[name] = modules[name](); } catch { /* Not loaded yet; the next plugin tries again. */ }
+        }
+    }
+
+    // One plugin's view of the API. What it registers is remembered, so turning it off leaves nothing behind. With
+    // `lenient`, a lookup that finds nothing answers with a stand-in instead of undefined.
+    function createForPlugin(item, scope, lenient) {
         const owned = [];
         const missing = [];
+        const found = { nothing: 0, used: 0 };
+        const looking = search => (...args) => {
+            const result = search(...args);
+            if (result !== undefined && result !== null) return result;
+            found.nothing += 1;
+            if (!lenient) return result;
+            const wanted = args.filter(arg => typeof arg === "string").join(", ") || "something";
+            missing.push(wanted);
+            K.log.warn(`${item.name}: Discord no longer has ${wanted}`);
+            return standIn();
+        };
         const once = type => (name, object, callback, oneTime = false) => {
+            const home = isObject(object) && homes.get(object);
+            if (home) [name, object] = home(name) || [name, undefined];
             // Discord changes under old plugins. A patch whose target is gone costs that one feature, not the whole plugin.
             const descriptor = isObject(object) && Object.getOwnPropertyDescriptor(object, name);
-            if (!isObject(object) || typeof object[name] !== "function" || (descriptor && !descriptor.configurable && !descriptor.writable)) {
+            if (!isObject(object) || isStandIn(object) || typeof object[name] !== "function" || isStandIn(object[name]) || (descriptor && !descriptor.configurable && !descriptor.writable)) {
                 missing.push(String(name));
                 K.log.warn(`${item.name}: Discord no longer has ${String(name)} where the plugin expects it`);
                 return () => false;
             }
+            found.used += 1;
             if (!oneTime) return scope.patcher[type](name, object, callback);
             const unpatch = scope.patcher[type](name, object, function (...args) { unpatch(); return callback.apply(this, args); });
             return unpatch;
@@ -589,11 +697,13 @@
         const log = K.makeLogger(item.name || item.id);
         const api = Object.create(null, Object.getOwnPropertyDescriptors(root));
         api.patcher = { before: once("before"), after: once("after"), instead: once("instead"), unpatchAll: scope.unpatchAll };
-        api.commands = { registerCommand: command => registerCommand(command, owned) };
+        api.commands = { registerCommand: command => { found.used += 1; return registerCommand(command, owned); } };
+        api.metro = Object.create(null, Object.getOwnPropertyDescriptors(root.metro));
+        for (const name of ["find", "findByProps", "findByName", "findByDisplayName", "findByTypeName", "findByStoreName"]) api.metro[name] = looking(root.metro[name]);
         api.logger = Object.fromEntries(["log", "info", "warn", "error", "time", "trace", "verbose"].map(level => [level, (...values) => (log[level] || log.info)(...values)]));
-        return { api, missing, dispose() { owned.splice(0).forEach(undo => undo()); } };
+        return { api, missing, found, dispose() { owned.splice(0).forEach(undo => undo()); } };
     }
-    K.vendetta = { root, createForPlugin, createStorage, find, findAll, findByProps, findByStoreName, byPath, assets, showToast, components, common, tokens, showConfirmationAlert, showInputAlert,
+    K.vendetta = { root, createForPlugin, shareReact, createStorage, find, findAll, findByProps, findByStoreName, byPath, assets, showToast, components, common, tokens, showConfirmationAlert, showInputAlert,
         status: () => ({ crawled, crawlAllowed }) };
 
     // Plugins and their settings screens also read the global, outside the function they are started with.
