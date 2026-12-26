@@ -680,6 +680,36 @@ test("the heartbeat finds what module capture could not, and stops once the over
     assert.equal(timers.length, 0, "no further heartbeat once the overlay is mounted");
 });
 
+test("the native diagnostics button hides while Korg's controls are shown and returns if they fail", async () => {
+    const host = hostFixture();
+    const sent = [];
+    const { K, context } = await runtime({ __r: host.require, __d: host.define, __KORG_NATIVE__: { report: text => sent.push(text) } }, modules);
+    for (const name of ["themes", "plugins", "ui", "start"]) {
+        vm.runInContext(await readFile(path.join(repoRoot, "runtime", `${name}.js`), "utf8"), context);
+    }
+    const controls = () => sent.filter(text => text.startsWith("controls\n")).map(text => text.slice(9));
+    host.publishAll(context);
+    host.AppRegistry.registerComponent("Root", () => function Root() {});
+    const wrapped = host.AppRegistry.runApplication("Root", {});
+    const guard = wrapped.type(wrapped.props).props.children[1];
+    assert.deepEqual(controls(), [], "nothing is hidden before the controls are on screen");
+    const overlay = guard.props.children.type(guard.props.children.props);
+    assert.deepEqual(controls(), ["ready"]);
+    // Korg's page offers the diagnostics the hidden button used to open.
+    const find = (node, title) => {
+        if (Array.isArray(node)) return node.map(child => find(child, title)).find(Boolean);
+        if (!node || typeof node !== "object") return undefined;
+        if (node.props?.title === title) return node;
+        const inner = typeof node.type === "function" && !["Button", "Text"].includes(node.type.name) && !node.type.prototype?.render ? node.type(node.props) : undefined;
+        return find(inner, title) || find(node.props?.children, title);
+    };
+    find(overlay.props.children, "Show diagnostics").props.onPress();
+    assert.deepEqual(controls(), ["ready", "diagnostics"]);
+    new guard.type(guard.props).componentDidCatch(new Error("broken"));
+    assert.equal(controls().at(-1), "failed");
+    assert.equal(K.ui.status().phase, "rendered");
+});
+
 test("a failure inside Korg's controls cannot take the app down, and is reported", async () => {
     const host = hostFixture();
     const { K, context } = await runtime({ __r: host.require, __d: host.define }, modules);

@@ -50,7 +50,7 @@ React Native reports an uncaught JavaScript error through `-[RCTExceptionsManage
 
 ## JavaScript-to-native reporting
 
-Before the bootstrap runs, the loader installs one native function, `globalThis.__korgNativeReport(string)`, created with `createFunctionFromHostFunction`. The bootstrap moves it into the frozen `__KORG_NATIVE__.report` and deletes the global. It runs on the JavaScript thread, accepts only string arguments, never throws into the engine, and hands text to the diagnostics store. Korg's runtime uses it for:
+Before the bootstrap runs, the loader installs one native function, `globalThis.__korgNativeReport(string)`, created with `createFunctionFromHostFunction`. The bootstrap moves it into the frozen `__KORG_NATIVE__.report` and deletes the global. It runs on the JavaScript thread, accepts only string arguments, never throws into the engine, and hands text to the diagnostics store. Korg's runtime uses it for (`controls` messages carry `ready`, `failed` or `gone` to hide or restore the native button, or `diagnostics` to open the alert):
 
 - `boot` lines (core loaded, runtime started),
 - `error` reports: every `warn` or `error` the runtime logs, plugin load failures, and uncaught errors seen through a wrapper around `ErrorUtils.setGlobalHandler` (the host's own handler still runs),

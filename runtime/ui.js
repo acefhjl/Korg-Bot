@@ -43,6 +43,13 @@
         if (K.runtime && K.runtime.ui) Object.assign(K.runtime.ui, hostState);
         if (K.reportStatus) K.reportStatus();
     }
+    // The loader's own diagnostics button covers part of Discord's header. It hides while Korg's controls are on screen
+    // and comes back if they fail.
+    const bridge = globalThis.__KORG_NATIVE__;
+    const canOpenDiagnostics = Boolean(bridge && typeof bridge.report === "function");
+    function tellControls(state) {
+        if (canOpenDiagnostics) { try { bridge.report(`controls\n${state}`); } catch { /* The button just stays. */ } }
+    }
     // Explains why the UI is not attached yet; reported only when the explanation changes.
     function note(reason) {
         if (hostState.reason === reason) return;
@@ -307,6 +314,7 @@
             pluginStatus.error ? React.createElement(Text, { muted: true }, `Plugin cache: ${pluginStatus.error}`) : null,
             themeStatus.error ? React.createElement(Text, { muted: true }, `Appearance: ${themeStatus.error}`) : null,
             React.createElement(Button, { title: "Retry loading saved preferences", onPress: () => perform(retry) }),
+            canOpenDiagnostics ? React.createElement(Button, { title: "Show diagnostics", onPress: () => tellControls("diagnostics") }) : null,
             React.createElement(Native.Text, { style: { color: palette.text, fontSize: 17, fontWeight: "600", marginTop: 18 } }, `Plugins (${current.plugins.length})`),
             ...rows,
             React.createElement(Native.Text, { style: { color: palette.text, fontSize: 17, fontWeight: "600", marginTop: 18 } }, "Korg appearance"),
@@ -349,6 +357,7 @@
                 hostState.overlayError = String(error && error.message || error).slice(0, 200);
                 K.reportError("Korg overlay render error", error);
                 report();
+                tellControls("failed");
             }
             render() { return this.state.failed ? this.props.fallback || null : this.props.children; }
         }
@@ -359,7 +368,10 @@
     function Overlay() {
         const render = useState();
         subscribeRender(render);
-        React.useEffect(() => { if (!hostState.mounted) { hostState.mounted = true; report(); } }, []);
+        React.useEffect(() => { if (!hostState.mounted) { hostState.mounted = true; report(); }
+            tellControls("ready");
+            return () => tellControls("gone");
+        }, []);
         hostState.renders += 1;
         if (hostState.phase !== "rendered") { hostState.phase = "rendered"; report(); hostReady(); }
         return React.createElement(Native.View, { pointerEvents: "box-none", style: { position: "absolute", top: 0, right: 12, bottom: CONTROL_BOTTOM, alignItems: "flex-end", justifyContent: "flex-end" } },

@@ -329,6 +329,9 @@ static NSString *const kInFlightKey = @"KorgOriginalInFlight";
 static NSString *const kFatalKey = @"KorgOriginalStartupFatal";
 static NSString *pendingFatal;  // guarded by diagnosticLock; shown once by the diagnostics window
 static NSTimeInterval launchedAt;
+static BOOL runtimeHasControls;  // main thread only: Korg's own controls are on screen and can open the diagnostics
+static void setRuntimeControls(BOOL available);
+static void openDiagnostics();
 
 static void persist() {
   NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
@@ -387,6 +390,10 @@ static void javaScriptReport(const std::string &message) {
     NSString *body = newline.location == NSNotFound ? @"" : [text substringFromIndex:newline.location + 1];
     if ([kind isEqualToString:@"error"]) addJavaScriptError(body);
     else if ([kind isEqualToString:@"status"]) report(@"runtime status", summarize(body));
+    else if ([kind isEqualToString:@"controls"]) {
+      if ([body isEqualToString:@"diagnostics"]) dispatch_async(dispatch_get_main_queue(), ^{ openDiagnostics(); });
+      else dispatch_async(dispatch_get_main_queue(), ^{ setRuntimeControls([body isEqualToString:@"ready"]); });
+    }
     else if ([kind isEqualToString:@"boot"]) report(@"runtime", clip(body, 400));
   }
 }
@@ -548,6 +555,7 @@ static void showFatal(UIViewController *presenter) {
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
   if (self.rootViewController.presentedViewController)
     return [super hitTest:point withEvent:event];
+  if (self.control.hidden) return nil;
   CGPoint local = [self.control convertPoint:point fromView:self];
   return [self.control pointInside:local withEvent:event]
       ? [super hitTest:point withEvent:event] : nil;
@@ -578,6 +586,14 @@ static void showFatal(UIViewController *presenter) {
 }
 @end
 static KorgDiagnosticWindow *diagnosticWindow;
+// The native button covers part of Discord's header, so it is only on screen while Korg's own controls are not.
+static void setRuntimeControls(BOOL available) {
+  runtimeHasControls = available;
+  diagnosticWindow.control.hidden = available;
+}
+static void openDiagnostics() {
+  [(KorgDiagnosticController *)diagnosticWindow.rootViewController showDiagnostics];
+}
 static void showControl(unsigned attempt) {
   UIWindowScene *scene = nil;
   for (UIScene *candidate in [UIApplication sharedApplication].connectedScenes)
@@ -611,6 +627,7 @@ static void showControl(unsigned attempt) {
   button.layer.cornerRadius = 12;
   [button addTarget:controller action:@selector(showDiagnostics)
       forControlEvents:UIControlEventTouchUpInside];
+  button.hidden = runtimeHasControls;
   diagnosticWindow.control = button;
   [controller.view addSubview:button];
   diagnosticWindow.hidden = NO;
