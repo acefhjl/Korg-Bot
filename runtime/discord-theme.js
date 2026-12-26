@@ -87,7 +87,7 @@
                 const entry = color || typeof source === "string" ? { color, raw: color ? undefined : source, opacity: value && typeof value.opacity === "number" ? value.opacity : 1 } : null;
                 if (entry) semantic[name] = data.type === "light" ? [null, entry] : [entry, null];
             } else if (Array.isArray(value)) {
-                const pair = [0, 1].map(index => { const color = hex(value[index]); return color ? { color, opacity: 1 } : null; });
+                const pair = value.slice(0, 2).map(item => { const color = hex(item); return color ? { color, opacity: 1 } : null; });
                 if (pair[0] || pair[1]) semantic[name] = pair;
             }
         }
@@ -99,9 +99,9 @@
         for (const [name, color] of Object.entries(raw)) if (name in RawColor) RawColor[name] = color;
         let sequence = 0;
         let changed = 0;
-        for (const name of Object.keys(SemanticColor)) {
+        Object.keys(SemanticColor).forEach(name => {
             const old = semantic[name] ? name : (RENAMED[name] || []).find(candidate => semantic[candidate]);
-            if (!old) continue;
+            if (!old) return;
             semantic[old].forEach((entry, index) => {
                 if (!entry) return;
                 let source = entry.raw;
@@ -109,7 +109,7 @@
                 for (const theme of index ? ["light"] : DARK) SemanticColor[name][theme] = { raw: source, opacity: entry.opacity };
             });
             changed += 1;
-        }
+        });
         return changed;
     }
 
@@ -129,10 +129,10 @@
         const themed = { RawColor: { ...original.RawColor }, SemanticColor: copy(original).SemanticColor };
         apply(themed, data);
         const result = {};
-        for (const name of Object.keys(original.SemanticColor)) {
+        Object.keys(original.SemanticColor).forEach(name => {
             const pair = ["darker", "light"].map(theme => { const color = resolve(themed, name, theme); return color === resolve(original, name, theme) ? null : color; });
             if (pair[0] || pair[1]) result[name] = pair;
-        }
+        });
         return result;
     }
     function shareWithNative() {
