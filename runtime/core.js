@@ -151,6 +151,20 @@
             } catch (error) { K.reportError("Error hook installation", error); }
         },
     };
+    // fetch with an end: a server that stops answering must not leave the settings page waiting. `read` takes the body.
+    K.download = async (url, read, seconds = 20) => {
+        const controller = typeof AbortController === "function" ? new AbortController() : null;
+        let timer;
+        const expired = new Promise((_resolve, reject) => {
+            timer = setTimeout(() => { reject(new Error("The server took too long to answer")); if (controller) controller.abort(); }, seconds * 1000);
+        });
+        const work = async () => {
+            const response = await fetch(url, controller ? { signal: controller.signal } : {});
+            if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
+            return read(response);
+        };
+        try { return await Promise.race([work(), expired]); } finally { clearTimeout(timer); }
+    };
     K.log = K.makeLogger("runtime");
     root.__KORG_INTERNAL__ = K;
     native.send("boot", `Korg ${K.version}: core loaded`);

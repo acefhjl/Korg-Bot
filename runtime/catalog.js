@@ -21,9 +21,7 @@
     function load(kind) {
         if (loaded[kind]) return loaded[kind];
         const request = (async () => {
-            const response = await fetch(SOURCES[kind]);
-            if (!response.ok) throw new Error(`The list didn't load (HTTP ${response.status})`);
-            const list = JSON.parse(await response.text());
+            const list = JSON.parse(await K.download(SOURCES[kind], response => response.text()));
             if (!Array.isArray(list)) throw new Error("The list isn't in a form Korg can read");
             const seen = new Set();
             const items = list.map(entry).filter(item => item && !seen.has(item.url) && seen.add(item.url));

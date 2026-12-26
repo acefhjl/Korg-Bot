@@ -51,17 +51,14 @@
     }
     const CODES = /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igsh|igshid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok|vero_id|oly_anon_id|oly_enc_id|ref_src|ref_url|share_id|si|feature)$/i;
     function cleanLinks(text) {
-        return text.replace(/https?:\/\/[^\s<>]+/gi, link => {
+        return text.replace(/https?:\/\/[^\s<>()]+/gi, link => {
             const parts = /^([^?#]*)\?([^#]*)(#.*)?$/.exec(link);
             if (!parts) return link;
             const social = /^https?:\/\/(?:[\w-]+\.)*(?:twitter|x)\.com\//i.test(link);
-            // A closing bracket belongs to Markdown around the link, not to its last code.
-            const tail = /\)+[.,!?]*$/.exec(parts[2] + (parts[3] || ""));
-            const query = tail && !parts[3] ? parts[2].slice(0, -tail[0].length) : parts[2];
-            const all = query.split("&");
+            const all = parts[2].split("&");
             const kept = all.filter(pair => { const name = pair.split("=")[0]; return !CODES.test(name) && !(social && /^[st]$/.test(name)); });
             if (kept.length === all.length) return link;
-            return parts[1] + (kept.length ? `?${kept.join("&")}` : "") + (tail && !parts[3] ? tail[0] : "") + (parts[3] || "");
+            return parts[1] + (kept.length ? `?${kept.join("&")}` : "") + (parts[3] || "");
         });
     }
     const cleanMessage = message => { if (isOn("cleanLinks") && message && typeof message.content === "string") message.content = cleanLinks(message.content); };
@@ -92,6 +89,9 @@
             const message = known(channel, id);
             if (!message || mine(message)) return false;
             const before = versions.get(id) || [String(message.content || "")];
+            const now = String(message.content || "");
+            // It can have changed while this switch was off.
+            if (now !== before[before.length - 1] && !now.includes(MARK_EDITED)) before.push(now);
             if (before[before.length - 1] === content) { if (before.length > 1) action.message = { ...action.message, content: before.join(MARK_EDITED) }; return false; }
             before.push(content);
             versions.set(id, before);

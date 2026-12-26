@@ -9,7 +9,7 @@
     const FONT = "korg.font:selected";
     const FONT_FILES = "korg.font:files";
     const PACKS = "https://raw.githubusercontent.com/nexpid/ThemesPlus/main/iconpacks/list.json";
-    const MAX_FONT = 8 * 1024 * 1024;
+    const MAX_FONTS = 16 * 1024 * 1024;
 
     function emit() { for (const listener of listeners) { try { listener(); } catch (error) { K.log.warn("Appearance listener failed", error); } } }
     function save(key, value) {
@@ -19,9 +19,7 @@
     }
     function read(key) { try { return JSON.parse((native && native("get", key)) || "null"); } catch { return null; } }
     async function getJSON(url) {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
-        return JSON.parse(await response.text());
+        return JSON.parse(await K.download(url, response => response.text()));
     }
 
     // ---- Icon packs -------------------------------------------------------------------------------------------------
@@ -89,7 +87,8 @@
     ];
     let font = read(FONT);
     if (!font || typeof font.name !== "string") font = null;
-    const shownFont = font && !(K.recovery && K.recovery.active) ? font.name : null;
+    const fontVersion = () => font ? `${font.name} ${font.savedAt}` : null;
+    const shownFont = K.recovery && K.recovery.active ? null : fontVersion();
     // The font format Kettu uses: { spec: 1, name, main: { "ggsans-Normal": link } }. Returns null for anything else.
     function parseFont(data) {
         if (!data || data.spec !== 1 || typeof data.name !== "string" || !data.main || typeof data.main !== "object" || Array.isArray(data.main)) return null;
@@ -97,24 +96,30 @@
         return Object.keys(main).length ? { name: data.name.slice(0, 100), description: String(data.description || "").slice(0, 300), main } : null;
     }
     async function download(url) {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`The font didn't download (HTTP ${response.status})`);
-        const blob = await response.blob();
-        if (blob.size > MAX_FONT) throw new Error("This font is too large");
-        return new Promise((resolve, reject) => {
+        const blob = await K.download(url, response => response.blob(), 60);
+        const content = await new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.onload = () => resolve(String(reader.result).split(",").pop());
             reader.onerror = () => reject(new Error("The font could not be read"));
             reader.readAsDataURL(blob);
         });
+        return { content, size: blob.size };
     }
     async function selectFont(next) {
         if (!next) { save(FONT, null); save(FONT_FILES, null); font = null; emit(); return; }
         const urls = Array.from(new Set(Object.values(next.main)));
-        const contents = await Promise.all(urls.map(download));
+        const contents = [];
+        let size = 0;
+        // One at a time, so a font with many large files is refused before it fills the phone's memory.
+        for (const url of urls) {
+            const file = await download(url);
+            size += file.size;
+            if (size > MAX_FONTS) throw new Error("This font is too large");
+            contents.push(file.content);
+        }
         // The loader reads this once per start: each file one time, and which of Discord's fonts it stands in for.
         save(FONT_FILES, { files: contents, names: Object.fromEntries(Object.entries(next.main).map(([name, url]) => [name, urls.indexOf(url)])) });
-        font = { name: next.name };
+        font = { name: next.name, savedAt: Date.now() };
         save(FONT, font);
         emit();
     }
@@ -123,6 +128,6 @@
         iconPacks, selectIcons, fonts: () => FONTS, parseFont, selectFont,
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         status: () => ({ icons: icons && icons.name, font: font && font.name,
-            restartNeeded: !(K.recovery && K.recovery.active) && ((icons && icons.id) !== (shownIcons && shownIcons.id) || (font && font.name) !== shownFont) }),
+            restartNeeded: !(K.recovery && K.recovery.active) && ((icons && icons.id) !== (shownIcons && shownIcons.id) || fontVersion() !== shownFont) }),
     };
 })(globalThis.__KORG_INTERNAL__);

@@ -11,6 +11,7 @@
     let state = { selected: null, themes: {} };
     let loadError = null;
     let applied = null;
+    let appliedVersion;   // Tells an updated copy of the theme on screen from the one in use.
     let applyError = null;
     let tokens = null;    // Discord's color module.
     let original = null;  // Its tables as they were before any theme.
@@ -150,6 +151,10 @@
         const strength = [source.opacity, source.alpha].find(value => typeof value === "number");
         return { url: source.url, blur: typeof source.blur === "number" ? source.blur : 0, opacity: strength === undefined ? 1 : Math.max(0, Math.min(1, strength)) };
     }
+    // Discord's current setting: light, dark, darker or midnight.
+    function shownTheme() {
+        try { const store = K.metro.findByStoreName("ThemeStore"); return store && tokens.SemanticColor.BACKGROUND_BASE_LOWER[store.theme] ? store.theme : "darker"; } catch { return "darker"; }
+    }
     // Puts the theme's picture behind the messages and lets it show through the list's own background.
     function showBackground(memo, picture) {
         K.patcher.createScope("korg-theme").after("type", memo, (_args, result) => {
@@ -159,7 +164,7 @@
                 if (!React.isValidElement(element)) return element;
                 const props = element.props;
                 if ("HACK_fixModalInteraction" in props) {
-                    const base = resolve(tokens, "BACKGROUND_BASE_LOWER", "darker") || "#000000ff";
+                    const base = resolve(tokens, "BACKGROUND_BASE_LOWER", shownTheme()) || "#000000ff";
                     const veil = base.slice(0, 7) + Math.round((1 - picture.opacity) * 255).toString(16).padStart(2, "0");
                     return React.cloneElement(element, { style: [props.style, { backgroundColor: veil }] });
                 }
@@ -176,33 +181,42 @@
     }
 
     function emit() { for (const listener of listeners) { try { listener(); } catch (error) { K.log.warn("Theme listener failed", error); } } }
-    async function save(next) {
-        await disk.setItem("state", JSON.stringify(next));
-        state = next;
-        shareWithNative();
-        emit();
+    // Changes are made one after another, each starting from the result of the one before.
+    let queue = Promise.resolve();
+    function change(edit) {
+        const result = queue.then(async () => {
+            const next = edit(state);
+            await disk.setItem("state", JSON.stringify(next));
+            state = next;
+            shareWithNative();
+            emit();
+        });
+        queue = result.catch(() => {});
+        return result;
     }
     const list = () => Object.entries(state.themes).map(([id, theme]) => ({ id, name: theme.name, description: theme.description, selected: id === state.selected, active: id === applied }));
     // Downloads a theme. Returns null when the link turns out to hold something other than a theme.
     async function install(url) {
         if (!/^https:\/\//i.test(url)) throw new Error("The link must start with https://");
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`Download failed (HTTP ${response.status})`);
-        const text = await response.text();
+        const text = await K.download(url, response => response.text());
         if (text.length > MAX_THEME) return null;
         let data;
         try { data = JSON.parse(text.replace(/^\uFEFF/, "")); parse(data); } catch { return null; }
-        const theme = { name: String(data.name || data.display && data.display.name || "Theme").slice(0, 100), description: String(data.description || data.display && data.display.description || "").slice(0, 300), data };
-        await save({ ...state, themes: { ...state.themes, [url]: theme } });
+        const theme = { name: String(data.name || data.display && data.display.name || "Theme").slice(0, 100), description: String(data.description || data.display && data.display.description || "").slice(0, 300), savedAt: Date.now(), data };
+        await change(current => ({ ...current, themes: { ...current.themes, [url]: theme } }));
         return { id: url, name: theme.name };
     }
     async function select(id) {
-        if (id !== null && !state.themes[id]) throw new Error("Theme is not installed");
-        await save({ ...state, selected: id });
+        await change(current => {
+            if (id !== null && !current.themes[id]) throw new Error("Theme is not installed");
+            return { ...current, selected: id };
+        });
     }
     async function remove(id) {
-        const { [id]: _removed, ...themes } = state.themes;
-        await save({ selected: state.selected === id ? null : state.selected, themes });
+        await change(current => {
+            const { [id]: _removed, ...themes } = current.themes;
+            return { selected: current.selected === id ? null : current.selected, themes };
+        });
     }
 
     // Discord's screens are built moments after start-up, so the choice has to be read without waiting.
@@ -218,7 +232,7 @@
             tokens = exports;
             original = copy(exports);
             if (chosen) {
-                try { apply(exports, state.themes[chosen].data); applied = chosen; }
+                try { apply(exports, state.themes[chosen].data); applied = chosen; appliedVersion = state.themes[chosen].savedAt; }
                 catch (error) { applyError = String(error && error.message || error); K.reportError("The theme could not be applied", error); }
             }
             shareWithNative();
@@ -235,5 +249,5 @@
         if (tokens && !picture) Promise.resolve().then(() => stop());
     });
     K.discordThemes = { list, install, select, remove, parse, apply, get: id => state.themes[id], subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-        status: () => ({ selected: state.selected, active: applied, restartNeeded: (state.selected || null) !== applied && !(K.recovery && K.recovery.active), error: loadError || applyError }) };
+        status: () => ({ selected: state.selected, active: applied, restartNeeded: ((state.selected || null) !== applied || Boolean(applied) && state.themes[applied].savedAt !== appliedVersion) && !(K.recovery && K.recovery.active), error: loadError || applyError }) };
 })(globalThis.__KORG_INTERNAL__);

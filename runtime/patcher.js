@@ -47,18 +47,17 @@
             }
             if (patch.type === "instead") {
                 let called = false;
-                let hostError = false;
+                let hostError;
                 let value;
                 const original = (...replacementArgs) => {
-                    called = hostError = true;
-                    value = next.apply(receiver, replacementArgs);
-                    hostError = false;
+                    called = true;
+                    try { value = next.apply(receiver, replacementArgs); } catch (error) { hostError = { error }; throw error; }
                     return value;
                 };
                 try { return patch.callback.call(receiver, args, original, receiver); }
                 catch (error) {
                     // The original's own errors pass through; a broken patch falls back to stock behavior.
-                    if (hostError) throw error;
+                    if (hostError && hostError.error === error) throw error;
                     report(patch, error);
                     return called ? value : next.apply(receiver, args);
                 }

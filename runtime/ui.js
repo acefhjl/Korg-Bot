@@ -339,17 +339,18 @@
         return { url: folder && last ? `${url}/` : url, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
     }
     async function addFont(source) {
-        if (!K.looks || source.kind !== "manifest" || source.url.endsWith("/")) return false;
-        const response = await fetch(source.url);
+        if (!K.looks || source.kind !== "manifest" || source.url.split(/[?#]/)[0].endsWith("/")) return false;
+        const text = await K.download(source.url, response => response.text());
         let font = null;
-        try { font = K.looks.parseFont(JSON.parse(await response.text())); } catch { /* Not JSON, so not a font. */ }
+        try { font = K.looks.parseFont(JSON.parse(text)); } catch { /* Not JSON, so not a font. */ }
         if (font) await K.looks.selectFont(font);
         return Boolean(font);
     }
     async function addFrom(link) {
         const source = pluginSource(link);
         // Themes and plugins share the box: a JSON file that holds colors is a theme.
-        const theme = source.url.endsWith("/") || !K.discordThemes ? null : await K.discordThemes.install(source.url);
+        const [path] = source.url.split(/[?#]/);
+        const theme = /(?:\/|\.js)$/i.test(path) || !K.discordThemes ? null : await K.discordThemes.install(source.url);
         if (theme) await K.discordThemes.select(theme.id);
         else if (await addFont(source)) return "Font added. Close Discord and open it again to see it.";
         else await K.plugins.install(source.url, { kind: source.kind });
@@ -369,7 +370,7 @@
     const LEVELS = { error: "#F2555A", warn: "#F0B232", input: "#5865F2" };
     function CodeInput(props) {
         const palette = colors();
-        return React.createElement(Native.TextInput, { multiline: true, value: props.value, onChangeText: props.onChange, placeholder: props.placeholder, placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false,
+        return React.createElement(Native.TextInput, { multiline: true, editable: !state.busy, value: props.value, onChangeText: props.onChange, placeholder: props.placeholder, placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false,
             spellCheck: false, smartInsertDelete: false, accessibilityLabel: props.label, textAlignVertical: "top",
             style: { ...MONOSPACE, color: palette.text, backgroundColor: palette.background, borderRadius: 12, padding: 12, minHeight: props.height, maxHeight: props.height * 2, marginBottom: 12 } });
     }
@@ -383,7 +384,7 @@
         if (screen.name === "editor") return page(
             React.createElement(Section, { title: screen.id ? "Edit plugin" : "New plugin", note: "The code gets the Vendetta plugin API as vendetta. Saving restarts the plugin if it's on." },
                 React.createElement(Native.View, { style: { padding: 16 } },
-                    React.createElement(Native.TextInput, { value: screen.title, onChangeText: title => change({ title }), placeholder: "Name", placeholderTextColor: palette.muted, autoCorrect: false, accessibilityLabel: "Plugin name",
+                    React.createElement(Native.TextInput, { editable: !state.busy, value: screen.title, onChangeText: title => change({ title }), placeholder: "Name", placeholderTextColor: palette.muted, autoCorrect: false, accessibilityLabel: "Plugin name",
                         style: { color: palette.text, backgroundColor: palette.background, borderRadius: 12, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 12 } }),
                     React.createElement(CodeInput, { value: screen.code, onChange: code => change({ code }), label: "Plugin code", height: 260 }),
                     React.createElement(Button, { title: "Save", onPress: () => perform(async () => {
@@ -451,7 +452,7 @@
         const { kind, items, error, query, shown } = state.catalog;
         const change = next => update({ catalog: { ...state.catalog, ...next } });
         const found = items ? K.catalog.search(items, query) : [];
-        const sources = new Set(kind === "plugins" ? state.plugins.flatMap(item => [item.id, item.url]) : K.discordThemes.list().map(theme => theme.id));
+        const sources = new Set(kind === "plugins" ? state.plugins.flatMap(item => [item.inputUrl, item.manifestUrl, item.url]) : K.discordThemes.list().map(theme => theme.id));
         const has = item => sources.has(item.url) || kind === "plugins" && sources.has(pluginSource(item.url).url);
         return React.createElement(Native.ScrollView || Native.View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
             React.createElement(Button, { title: "Back", onPress: () => update({ catalog: null, notice: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
@@ -500,7 +501,7 @@
             React.createElement(Section, { title: "Plugins" },
                 current.plugins.length ? current.plugins.map(item => React.createElement(PluginRow, { key: item.id, item }))
                     : React.createElement(Text, { muted: true, style: { padding: 16 } }, "You don't have any plugins yet.")),
-            K.discordThemes && themes.length ? React.createElement(Section, { title: "Themes", note: themeState.error ? `The theme couldn't be used: ${themeState.error}` : themeState.restartNeeded ? "Close Discord and open it again to see the change." : null },
+            K.discordThemes && (themes.length || themeState.restartNeeded) ? React.createElement(Section, { title: "Themes", note: themeState.error ? `The theme couldn't be used: ${themeState.error}` : themeState.restartNeeded ? "Close Discord and open it again to see the change." : null },
                 React.createElement(Row, { key: "none", title: "Discord's own colors", selected: !themeState.selected, mark: themeState.selected ? "" : "✓", onPress: () => perform(() => K.discordThemes.select(null)) }),
                 themes.map(theme => React.createElement(Row, { key: theme.id, title: theme.name, selected: theme.selected, mark: theme.selected ? "✓" : "", onPress: () => perform(() => K.discordThemes.select(theme.id)) })),
                 themeState.selected ? React.createElement(Row, { key: "remove", danger: true, title: state.removing === themeState.selected ? "Tap again to remove" : "Remove the selected theme", onPress: () => {

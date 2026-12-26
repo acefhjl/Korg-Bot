@@ -243,6 +243,7 @@ test("built-in switches: tracking is dropped, links are cleaned, and typing is h
     assert.equal(clean("see https://a.test/p?utm_source=x&id=5#top and [b](https://b.test/?igsh=1)."), "see https://a.test/p?id=5#top and [b](https://b.test/).");
     assert.equal(clean("https://x.com/a/status/1?s=20&t=abc"), "https://x.com/a/status/1");
     assert.equal(clean("https://a.test/?s=words&t=5"), "https://a.test/?s=words&t=5");
+    assert.equal(clean("[a](https://a.test/?utm_source=1)[b](https://b.test/?id=2)"), "[a](https://a.test/)[b](https://b.test/?id=2)");
 });
 
 test("messages other people delete or edit stay readable, and your own act as usual", async () => {
@@ -298,4 +299,37 @@ test("the console runs code with the plugin API, and a plugin written on the pho
     const next = start({ disk: host.disk });
     await next.K.plugins.initialize();
     assert.equal(next.context.version, 2);
+});
+
+test("a plugin that starts another one while starting does not wait for it forever", async () => {
+    const other = "https://example.test/other.js";
+    const host = start({ responses: { [other]: "({ onLoad() { globalThis.other = true; } })", [PLUGIN]: `({ async onLoad() { await vendetta.plugins.startPlugin("${other}"); globalThis.first = true; } })` } });
+    const { plugins } = host.K;
+    await plugins.install(other);
+    const { id } = await plugins.install(PLUGIN);
+    await plugins.setEnabled(id, true);
+    await plugins.remove("nothing");
+    assert.deepEqual([host.context.first, host.context.other], [true, true]);
+});
+
+test("plugin storage keeps what was written before it loaded, and says when it could not load", async () => {
+    const { storage } = start().K.vendetta.createForPlugin({ id: "t", name: "t" }, { id: "t", patcher: {} }).api;
+    let saved;
+    const store = storage.wrapSync(storage.createStorage({ get: async () => ({ old: 1, both: "saved" }), set: async value => { saved = plain(value); } }));
+    store.both = "early";
+    await storage.awaitSyncWrapper(store);
+    await settle();
+    assert.deepEqual([store.old, store.both], [1, "early"]);
+    assert.deepEqual(saved, { old: 1, both: "early" });
+    await assert.rejects(storage.awaitSyncWrapper(storage.wrapSync(Promise.reject(new Error("damaged")))), /damaged/);
+});
+
+test("theme changes made at once all count, and an updated copy of the theme in use asks for a restart", async () => {
+    const host = start({ disk: saved(themeA), responses: { [URL_A]: JSON.stringify(themeA), "https://example.test/b.json": JSON.stringify({ ...themeA, name: "B" }) } });
+    host.publish(5, host.tokens);
+    const { discordThemes } = host.K;
+    assert.equal(discordThemes.status().restartNeeded, false);
+    await Promise.all([discordThemes.install(URL_A), discordThemes.install("https://example.test/b.json")]);
+    assert.deepEqual(plain(discordThemes.list().map(theme => theme.name)), ["A", "B"]);
+    assert.equal(discordThemes.status().restartNeeded, true);
 });

@@ -16,7 +16,8 @@
             if (typeof value === "bigint") return `${value}n`;
             if (typeof value === "function") return `[function ${value.name || "unnamed"}]`;
             if (value === null || typeof value !== "object") return String(value);
-            if (value instanceof Error || typeof value.stack === "string" && typeof value.message === "string") return String(value.stack || value.message).slice(0, 1500);
+            const field = name => { const property = Object.getOwnPropertyDescriptor(value, name); return property && property.value; };
+            if (value instanceof Error || typeof field("stack") === "string" && typeof field("message") === "string") return String(value.stack || value.message).slice(0, 1500);
             if (seen.includes(value)) return "[seen above]";
             if (K.metro.claimsEverything(value)) return "[native object]";
             const names = Object.getOwnPropertyNames(value).filter(name => !Array.isArray(value) || name !== "length");

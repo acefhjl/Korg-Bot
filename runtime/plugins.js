@@ -99,7 +99,8 @@
     }
     function isJsonObject(text) {
         if (!/^\s*\{/.test(text)) return false;
-        try { return Boolean(JSON.parse(text)); } catch { return false; }
+        // A script can be a plain JSON object too; only one with a name can be a manifest.
+        try { const value = JSON.parse(text); return typeof value.name === "string" && Boolean(value.name.trim()); } catch { return false; }
     }
     async function resolveSource(input, kind) {
         let url = validHttps(input);
@@ -108,7 +109,7 @@
         const [path] = url.split(/[?#]/);
         if (path.endsWith("/")) { url = `${path}manifest.json${url.slice(path.length)}`; kind = "manifest"; }
         const result = await fetchText(url, MAX_SOURCE);
-        // A link need not say what it leads to. A JSON object is never a plugin script, so it is a manifest.
+        // A link need not say what it leads to. A named JSON object is a manifest.
         if (kind === "bundle" && !isJsonObject(result.text)) {
             const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
             return { ...result, name, description: "", manifestUrl: null, manifest: { name } };
@@ -149,7 +150,11 @@
         let value = expression && result != null ? result : module.exports;
         if (value && value.default) value = value.default;
         // Some bundles wrap the plugin in a function that returns it.
-        if (typeof value === "function" && value.length === 0 && item.manifestUrl) { const made = value(); value = made && made.default || made || {}; }
+        if (typeof value === "function" && value.length === 0 && item.manifestUrl) {
+            const made = value();
+            // An async function is the plugin's own start, already under way; anything else returned is the plugin.
+            value = made && typeof made.then === "function" ? { onLoad: () => made } : made && made.default || made || {};
+        }
         if (typeof value === "function") value = { onLoad: value };
         if (!value || typeof value !== "object") throw new Error("Plugin bundle must export an object or lifecycle function");
         return value;
@@ -158,8 +163,18 @@
         try {
             if (typeof scope.unpatchAll === "function") scope.unpatchAll();
             else if (scope.patcher && typeof scope.patcher.unpatchAll === "function") scope.patcher.unpatchAll();
-            if (typeof scope.dispose === "function") scope.dispose();
         } catch (error) { K.log.error("Plugin patch cleanup failed", error); }
+        try { if (typeof scope.dispose === "function") scope.dispose(); } catch (error) { K.log.error("Plugin cleanup failed", error); }
+    }
+    let hooks = 0;
+    async function inHook(callback) { hooks += 1; try { return await callback(); } finally { hooks -= 1; } }
+    // For plugins that manage other plugins. Work asked for while a plugin starts or stops can only run afterwards, so
+    // that plugin is not made to wait for it: it would wait forever.
+    function manage(work) {
+        const result = work();
+        if (!hooks) return result;
+        result.catch(error => K.log.error("A plugin could not change another one", error));
+        return Promise.resolve();
     }
     async function start(item) {
         if (active.has(item.id)) return;
@@ -178,8 +193,11 @@
                 api.plugin = { id: item.id, manifest: item.manifest || { name: item.name, description: item.description }, options: item.options || {}, storage: ownStorage };
             }
             if (K.recovery) K.recovery.starting(item.id);
-            const plugin = evaluate(item, { vendetta, bunny });
-            if (typeof plugin.onLoad === "function") await plugin.onLoad();
+            const plugin = await inHook(async () => {
+                const made = evaluate(item, { vendetta, bunny });
+                if (typeof made.onLoad === "function") await made.onLoad();
+                return made;
+            });
             item.partial = Boolean(session && session.missing.length);
             active.set(item.id, { plugin, scope });
         } catch (error) { cleanup(scope); if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, error); throw error; }
@@ -189,7 +207,7 @@
         const record = active.get(item.id);
         if (!record) return;
         active.delete(item.id);
-        try { if (typeof record.plugin.onUnload === "function") await record.plugin.onUnload(); }
+        try { if (typeof record.plugin.onUnload === "function") await inHook(() => record.plugin.onUnload()); }
         finally { cleanup(record.scope); }
     }
     async function startEnabled() {
@@ -226,7 +244,7 @@
                 const culprit = K.recovery && K.recovery.culprit && entries.get(K.recovery.culprit);
                 if (culprit && culprit.enabled) {
                     Object.assign(culprit, { enabled: false, error: "Discord closed while this plugin was starting, so Korg turned it off." });
-                    await persist();
+                    try { await persist(); } catch (error) { K.log.error("Could not save that a plugin was turned off", error); }
                 }
                 if (!(K.recovery && K.recovery.active)) await startEnabled();
                 emit();
@@ -348,5 +366,5 @@
     }
     function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
     function status() { return { initialized, loading: Boolean(initialization), error: initializationError }; }
-    K.plugins = Object.freeze({ initialize, retry: initialize, resume, install, write, getSource, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
+    K.plugins = Object.freeze({ initialize, retry: initialize, resume, manage, install, write, getSource, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
 })(globalThis.__KORG_INTERNAL__);

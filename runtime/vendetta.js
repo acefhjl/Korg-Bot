@@ -67,6 +67,7 @@
     }
     // Loads everything not loaded yet, handing over each module, until `visit` returns true.
     function crawl(visit) {
+        loadHints();
         if (crawled || !crawlAllowed) return;
         const store = nativeStorage();
         // Reading a lazy export can load a module too, so errors stay quiet for the whole walk.
@@ -104,6 +105,8 @@
             };
             for (const [id, entry] of K.metro.table) if (entry.done && test(id, entry.exports)) return result.value;
             crawl(test);
+            // A module can arrive while another one loads, as something that one needs, and is then not handed over itself.
+            if (!result) for (const [id, entry] of K.metro.table) if (entry.done && test(id, entry.exports)) break;
             return result && result.value;
         });
     }
@@ -246,7 +249,7 @@
             get: (_target, name) => typeof name === "string" ? assetByName(name) : undefined,
             has: (_target, name) => typeof name === "string" && Boolean(assetByName(name)),
             ownKeys: () => { quietly(() => crawl(() => false)); return Array.from(new Set(Array.from(allAssets(), asset => asset.name))); },
-            getOwnPropertyDescriptor: (_target, name) => ({ configurable: true, enumerable: true, value: assetByName(name) }),
+            getOwnPropertyDescriptor: (_target, name) => { const asset = typeof name === "string" ? assetByName(name) : undefined; return asset && { configurable: true, enumerable: true, value: asset }; },
         }),
         find: findAsset, getAssetByName: assetByName, getAssetByID: assetById,
         getAssetIDByName: name => { const asset = assetByName(name); return asset && asset.id; },
@@ -271,7 +274,10 @@
         const targets = new WeakMap();
         function wrap(object, path) {
             if (targets.has(object)) return object;
-            if (wrappers.has(object)) return wrappers.get(object);
+            // One per place, because an object that moved must report where it is now.
+            const place = JSON.stringify(path);
+            const known = wrappers.get(object) || new Map();
+            if (known.has(place)) return known.get(place);
             const proxy = new Proxy(object, {
                 get(source, name) {
                     if (name === EMITTER) return emitter;
@@ -289,11 +295,12 @@
                 deleteProperty(source, name) {
                     const value = source[name];
                     const removed = delete source[name];
-                    if (removed) emitter.emit("DEL", { path: [...path, name], value: isObject(value) && wrappers.get(value) || value });
+                    if (removed) emitter.emit("DEL", { path: [...path, name], value: isObject(value) && wrappers.has(value) ? wrap(value, [...path, name]) : value });
                     return removed;
                 },
             });
-            wrappers.set(object, proxy);
+            known.set(place, proxy);
+            wrappers.set(object, known);
             targets.set(proxy, object);
             return proxy;
         }
@@ -316,15 +323,26 @@
     }
     function wrapSync(store) {
         let ready;
+        let failure;
+        const early = {};
         const waiting = [];
-        Promise.resolve(store).then(value => { ready = value; waiting.splice(0).forEach(callback => callback()); }, error => K.reportError("Plugin storage could not be loaded", error));
+        Promise.resolve(store).then(value => {
+            // What the plugin wrote before its saved settings arrived counts as newer.
+            for (const name of Object.keys(early)) value[name] = early[name];
+            ready = value;
+            waiting.splice(0).forEach(([resolve]) => resolve());
+        }, error => {
+            failure = error;
+            K.reportError("Plugin storage could not be loaded", error);
+            waiting.splice(0).forEach(([, reject]) => reject(error));
+        });
         const handler = {};
         for (const name of ["set", "has", "deleteProperty", "ownKeys", "getOwnPropertyDescriptor", "defineProperty"]) handler[name] = forward(name);
         function forward(name) { return (target, ...args) => Reflect[name](ready || target, ...args.slice(0, name === "set" ? 2 : args.length)); }
-        handler.get = (target, name) => name === ACCESSOR ? callback => { if (ready) callback(); else waiting.push(callback); } : Reflect.get(ready || target, name);
-        return new Proxy({}, handler);
+        handler.get = (target, name) => name === ACCESSOR ? (resolve, reject = () => {}) => { if (ready) resolve(); else if (failure) reject(failure); else waiting.push([resolve, reject]); } : Reflect.get(ready || target, name);
+        return new Proxy(early, handler);
     }
-    const awaitStorage = (...stores) => Promise.all(stores.map(store => new Promise(resolve => store[ACCESSOR](resolve))));
+    const awaitStorage = (...stores) => Promise.all(stores.map(store => new Promise((resolve, reject) => store[ACCESSOR](resolve, reject))));
     function useProxy(storage) {
         const emitter = storage && storage[EMITTER];
         if (!emitter) throw new Error("useProxy needs a storage object");
@@ -517,10 +535,10 @@
             components, assets, toasts: { showToast }, alerts: { showConfirmationAlert, showCustomAlert, showInputAlert },
         },
         plugins: {
-            fetchPlugin: id => K.plugins.update(pluginId(id)),
-            installPlugin: async (source, enabled = true) => { const item = await K.plugins.install(source, { kind: "manifest" }); if (enabled) await K.plugins.setEnabled(item.id, true); },
-            startPlugin: id => K.plugins.setEnabled(pluginId(id), true), stopPlugin: id => K.plugins.setEnabled(pluginId(id), false),
-            removePlugin: id => K.plugins.remove(pluginId(id)), getSettings: id => K.plugins.getSettings(pluginId(id)),
+            fetchPlugin: id => K.plugins.manage(() => K.plugins.update(pluginId(id))),
+            installPlugin: (source, enabled = true) => K.plugins.manage(async () => { const item = await K.plugins.install(source, { kind: "manifest" }); if (enabled) await K.plugins.setEnabled(item.id, true); }),
+            startPlugin: id => K.plugins.manage(() => K.plugins.setEnabled(pluginId(id), true)), stopPlugin: id => K.plugins.manage(() => K.plugins.setEnabled(pluginId(id), false)),
+            removePlugin: id => K.plugins.manage(() => K.plugins.remove(pluginId(id))), getSettings: id => K.plugins.getSettings(pluginId(id)),
         },
         themes: {
             get themes() { return Object.fromEntries(K.discordThemes.list().map(theme => [theme.id, { id: theme.id, selected: theme.selected, data: K.discordThemes.get(theme.id).data }])); },
