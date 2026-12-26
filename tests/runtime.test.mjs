@@ -596,8 +596,8 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
         if (node.props.title) labels.push(node.props.title);
         visit(node.props.children);
     })(drawn);
-    assert.ok(labels.includes("Install (disabled by default)"), "the page shows the plugin installer");
-    assert.ok(labels.includes("ember"), "the page shows the palettes");
+    assert.ok(labels.includes("Add plugin"), "the page shows the plugin installer");
+    assert.ok(labels.includes("Ember"), "the page shows the palettes");
     // A page that cannot be drawn says so instead of leaving an empty screen.
     const guard = new page.props.children.type(page.props.children.props);
     guard.state = { failed: true };
@@ -700,9 +700,15 @@ test("the native diagnostics button hides while Korg's controls are shown and re
         if (Array.isArray(node)) return node.map(child => find(child, title)).find(Boolean);
         if (!node || typeof node !== "object") return undefined;
         if (node.props?.title === title) return node;
-        const inner = typeof node.type === "function" && !["Button", "Text"].includes(node.type.name) && !node.type.prototype?.render ? node.type(node.props) : undefined;
+        const inner = typeof node.type === "function" && !["Button", "Text", "Row"].includes(node.type.name) && !node.type.prototype?.render ? node.type(node.props) : undefined;
         return find(inner, title) || find(node.props?.children, title);
     };
+    // This host has no storage, so loading fails shortly after the overlay appears; only then is a retry offered.
+    assert.equal(K.plugins.status().error || K.themes.status().error, null);
+    assert.equal(find(overlay.props.children, "Your saved settings didn't load. Try again"), undefined);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.match(K.plugins.status().error, /storage unavailable/);
+    assert.ok(find(overlay.props.children, "Your saved settings didn't load. Try again"));
     find(overlay.props.children, "Show diagnostics").props.onPress();
     assert.deepEqual(controls(), ["ready", "diagnostics"]);
     new guard.type(guard.props).componentDidCatch(new Error("broken"));

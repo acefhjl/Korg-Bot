@@ -310,11 +310,11 @@
         press("K");
         check(find(node => node.host === "Modal") !== null, "pressing K opens the settings modal");
         check(find(node => node.host === "Text" && textOf(node) === "Korg") !== null, "the settings screen shows its title");
-        check(pressableWithText("Install (disabled by default)") !== null, "the plugin install button is there");
-        check(["graphite", "ember", "glacier", "orchard", "plum"].every(name => find(node => node.host === "Pressable" && textOf(node).replace("• ", "") === name)), "all palettes are listed");
+        check(pressableWithText("Add plugin") !== null, "the plugin install button is there");
+        check(["Discord✓", "Graphite", "Ember", "Glacier", "Orchard", "Plum", "Paper"].every(name => pressableWithText(name) !== null), "all palettes are listed");
 
         // 3. Choosing a palette persists through the loader's native storage and re-renders.
-        press("plum");
+        press("Plum");
         await new Promise(resolve => resolve());
         for (let spin = 0; spin < 10; spin++) await Promise.resolve();
         check(K.themes.current() === "plum", "selecting a palette changes the current palette");

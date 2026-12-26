@@ -213,7 +213,7 @@ test("themes use scoped storage, notify subscribers, and roll back failed persis
     await f.K.themes.initialize();
     await f.K.themes.select("paper");
     assert.equal(f.K.themes.colors().background, "#F2F2EE");
-    assert.deepEqual(changes, ["graphite", "paper"]);
+    assert.deepEqual(changes, ["discord", "paper"]);
     f.control.saveError = Error("write failed");
     await assert.rejects(f.K.themes.select("ember"), /write failed/);
     assert.equal(f.K.themes.current(), "paper");

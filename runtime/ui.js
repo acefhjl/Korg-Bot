@@ -56,7 +56,7 @@
         hostState.reason = reason;
         report();
     }
-    const state = { visible: false, url: "", kind: "bundle", notice: "", plugins: [], theme: "graphite", busy: false, settingsId: null };
+    const state = { visible: false, url: "", notice: "", failed: false, plugins: [], theme: "discord", busy: false, settingsId: null, openPlugin: null, removing: null };
 
     // ---- Discord's own settings screen ------------------------------------------------------------------------------
     // Discord's settings are data driven: SETTING_RENDERER_CONFIG maps a key to what a row does, and `createList` builds
@@ -256,24 +256,81 @@
             return () => subscribers.delete(listener);
         }, []);
     }
-    async function perform(callback) {
+    async function perform(callback, done = "") {
         if (state.busy) return;
-        update({ busy: true, notice: "Working..." });
-        try { await callback(); update({ notice: "Saved" }); }
-        catch (error) { update({ notice: String(error && error.message || error) }); }
+        update({ busy: true, notice: "Working…", failed: false });
+        try { await callback(); update({ notice: done }); }
+        catch (error) { update({ notice: String(error && error.message || error), failed: true }); }
         finally { update({ busy: false, plugins: K.plugins.list() }); }
     }
+    // Black or white, whichever reads better on the given #RRGGBB color.
+    function textOn(color) {
+        const value = parseInt(color.slice(1), 16);
+        const brightness = ((value >> 16) * 299 + ((value >> 8) & 255) * 587 + (value & 255) * 114) / 1000;
+        return brightness > 150 ? "#000000" : "#FFFFFF";
+    }
+    const pressable = () => Native.Pressable || Native.TouchableOpacity || Native.View;
     function Button(props) {
         const palette = colors();
         const disabled = Boolean(props.disabled || state.busy);
-        return React.createElement(Native.Pressable || Native.TouchableOpacity || Native.View, {
+        return React.createElement(pressable(), {
             onPress: disabled ? undefined : props.onPress, disabled, accessibilityRole: "button",
-            accessibilityState: { disabled }, style: { padding: 11, marginVertical: 3, borderRadius: 5, backgroundColor: palette.surface, borderColor: palette.accent, borderWidth: 1, opacity: disabled ? 0.5 : 1 },
-        }, React.createElement(Native.Text, { style: { color: palette.text, fontWeight: "600", textAlign: "center" } }, props.title));
+            accessibilityState: { disabled },
+            style: { minHeight: 44, paddingVertical: 11, paddingHorizontal: 16, borderRadius: 22, justifyContent: "center", backgroundColor: palette.accent, opacity: disabled ? 0.5 : 1, ...props.style },
+        }, React.createElement(Native.Text, { style: { color: textOn(palette.accent), fontSize: 16, fontWeight: "600", textAlign: "center" } }, props.title));
     }
     function Text(props) {
         const palette = colors();
-        return React.createElement(Native.Text, { style: { color: props.muted ? palette.muted : palette.text, marginVertical: 4 } }, props.children);
+        return React.createElement(Native.Text, { style: { color: props.muted ? palette.muted : palette.text, fontSize: props.muted ? 14 : 16, lineHeight: props.muted ? 19 : 21, ...props.style } }, props.children);
+    }
+    // A titled group of rows on one rounded card, the way Discord's own settings are laid out.
+    function Section(props) {
+        const palette = colors();
+        const rows = [].concat(props.children).flat().filter(Boolean);
+        return React.createElement(Native.View, { style: { marginBottom: 28 } },
+            React.createElement(Text, { muted: true, style: { marginBottom: 8, fontWeight: "500" } }, props.title),
+            React.createElement(Native.View, { style: { borderRadius: 16, overflow: "hidden", backgroundColor: palette.surface } },
+                rows.map((row, index) => React.createElement(Native.View, { key: row.key || String(index), style: index ? { borderTopWidth: 1, borderColor: palette.border } : null }, row))),
+            props.note ? React.createElement(Text, { muted: true, style: { marginTop: 8 } }, props.note) : null);
+    }
+    // One tappable line: a label, and something small at the right edge.
+    function Row(props) {
+        const palette = colors();
+        return React.createElement(pressable(), {
+            onPress: state.busy ? undefined : props.onPress, disabled: state.busy, accessibilityRole: "button",
+            accessibilityState: { disabled: state.busy, selected: Boolean(props.selected) },
+            style: { minHeight: 52, paddingHorizontal: 16, flexDirection: "row", alignItems: "center" },
+        }, props.dot ? React.createElement(Native.View, { style: { width: 20, height: 20, borderRadius: 10, marginRight: 14, backgroundColor: props.dot } }) : null,
+        React.createElement(Native.Text, { style: { flex: 1, color: props.danger ? "#F2555A" : palette.text, fontSize: 16 } }, props.title),
+        props.mark ? React.createElement(Native.Text, { style: { color: props.selected ? palette.text : palette.muted, fontSize: 20 } }, props.mark) : null);
+    }
+    function PluginRow({ item }) {
+        const palette = colors();
+        const View = Native.View;
+        const toggle = () => perform(() => K.plugins.setEnabled(item.id, !item.enabled));
+        return React.createElement(View, null,
+            React.createElement(View, { style: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center" } },
+                React.createElement(pressable(), { style: { flex: 1, marginRight: 12 }, accessibilityRole: "button", onPress: () => update({ openPlugin: state.openPlugin === item.id ? null : item.id, removing: null }) },
+                    React.createElement(Text, null, item.name),
+                    React.createElement(Text, { muted: true }, item.description || (item.enabled ? "On" : "Off"))),
+                Native.Switch ? React.createElement(Native.Switch, { value: Boolean(item.enabled), disabled: state.busy, onValueChange: toggle, accessibilityLabel: item.name, trackColor: { true: palette.accent } })
+                    : React.createElement(Button, { title: item.enabled ? "Turn off" : "Turn on", onPress: toggle })),
+            item.error ? React.createElement(Text, { muted: true, style: { color: "#F2555A", paddingHorizontal: 16, paddingBottom: 10 } }, item.error) : null,
+            state.openPlugin === item.id ? React.createElement(View, null,
+                item.hasSettings ? React.createElement(Row, { title: "Plugin settings", mark: "›", onPress: () => update({ settingsId: item.id }) }) : null,
+                React.createElement(Row, { title: "Check for an update", onPress: () => perform(() => K.plugins.update(item.id), `${item.name} is up to date.`) }),
+                // Removing deletes the plugin at once, so it takes a second tap.
+                React.createElement(Row, { danger: true, title: state.removing === item.id ? "Tap again to remove" : "Remove", onPress: () => {
+                    if (state.removing !== item.id) { update({ removing: item.id }); return undefined; }
+                    return perform(async () => { await K.plugins.remove(item.id); update({ removing: null, openPlugin: null }); }, `${item.name} was removed.`);
+                } })) : null);
+    }
+    // A plugin link names a script, a manifest file, or the folder that holds a manifest.
+    function pluginSource(link) {
+        const url = link.trim();
+        const path = url.split(/[?#]/)[0];
+        if (path.endsWith("/")) return { url: `${path}manifest.json${url.slice(path.length)}`, kind: "manifest" };
+        return { url, kind: /\.json$/i.test(path) ? "manifest" : "bundle" };
     }
     function close() { if (!state.busy) update({ visible: false, settingsId: null }); }
     function open() { update({ visible: true }); }
@@ -286,41 +343,35 @@
         const View = Native.View;
         const pluginStatus = K.plugins.status ? K.plugins.status() : {};
         const themeStatus = K.themes.status ? K.themes.status() : {};
-        const rows = current.plugins.map(item => React.createElement(View, { key: item.id, style: { paddingVertical: 8, borderBottomWidth: 1, borderColor: palette.border } },
-            React.createElement(Native.Text, { style: { color: palette.text, fontWeight: "600" } }, item.name),
-            item.description ? React.createElement(Text, { muted: true }, item.description) : null,
-            item.error ? React.createElement(Text, { muted: true }, item.error) : null,
-            React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 6 } },
-                React.createElement(Button, { title: item.enabled ? "Disable" : "Enable", onPress: () => perform(() => K.plugins.setEnabled(item.id, !item.enabled)) }),
-                React.createElement(Button, { title: "Update", onPress: () => perform(() => K.plugins.update(item.id)) }),
-                React.createElement(Button, { title: "Remove", onPress: () => perform(() => K.plugins.remove(item.id)) }),
-                item.hasSettings ? React.createElement(Button, { title: "Settings", onPress: () => update({ settingsId: item.id }) }) : null)));
+        const loadError = pluginStatus.error || themeStatus.error;
         const pluginSettings = current.settingsId && K.plugins.getSettings(current.settingsId);
-        const content = pluginSettings ? React.createElement(View, null,
-            React.createElement(Text, null, "Plugin settings"),
-            typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)), 
-            React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }) })) : React.createElement(Native.ScrollView || View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled" } : null,
-            React.createElement(Native.Text, { style: { color: palette.text, fontSize: 21, fontWeight: "700", marginBottom: 12 } }, "Korg"),
-            React.createElement(Text, null, "Remote plugins execute code with this app's privileges. Only install bundles you trust."),
-            Native.TextInput ? React.createElement(Native.TextInput, { value: current.url, editable: !current.busy, onChangeText: url => { if (!state.busy) update({ url }); },
-                placeholder: "https://.../plugin.js", placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false, keyboardType: "url", accessibilityLabel: "Plugin URL",
-                style: { color: palette.text, borderColor: palette.border, borderWidth: 1, padding: 10, marginVertical: 10 } }) : React.createElement(Text, { muted: true }, "Host text input is unavailable"),
-            React.createElement(View, { style: { flexDirection: "row", gap: 8 } },
-                React.createElement(Button, { title: current.kind === "bundle" ? "Bundle URL selected" : "Use bundle URL", onPress: () => update({ kind: "bundle" }) }),
-                React.createElement(Button, { title: current.kind === "manifest" ? "Manifest selected" : "Use manifest", onPress: () => update({ kind: "manifest" }) })),
-            React.createElement(Button, { title: "Install (disabled by default)", disabled: !current.url.trim() || !Native.TextInput,
-                onPress: () => perform(async () => { await K.plugins.install(current.url.trim(), { kind: current.kind }); update({ url: "" }); }) }),
-            React.createElement(Text, { muted: true }, current.notice),
-            pluginStatus.error ? React.createElement(Text, { muted: true }, `Plugin cache: ${pluginStatus.error}`) : null,
-            themeStatus.error ? React.createElement(Text, { muted: true }, `Appearance: ${themeStatus.error}`) : null,
-            React.createElement(Button, { title: "Retry loading saved preferences", onPress: () => perform(retry) }),
-            canOpenDiagnostics ? React.createElement(Button, { title: "Show diagnostics", onPress: () => tellControls("diagnostics") }) : null,
-            React.createElement(Native.Text, { style: { color: palette.text, fontSize: 17, fontWeight: "600", marginTop: 18 } }, `Plugins (${current.plugins.length})`),
-            ...rows,
-            React.createElement(Native.Text, { style: { color: palette.text, fontSize: 17, fontWeight: "600", marginTop: 18 } }, "Korg appearance"),
-            React.createElement(Text, { muted: true }, "These colors apply to Korg's controls and settings."),
-            ...Object.keys(K.themes.palettes).map(name => React.createElement(Button, { key: name, title: `${name === current.theme ? "• " : ""}${name}`, onPress: () => perform(() => K.themes.select(name)) })));
-        return content;
+        if (pluginSettings) return React.createElement(View, { style: { flex: 1 } },
+            React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
+            typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)));
+        const add = () => perform(async () => {
+            const source = pluginSource(state.url);
+            await K.plugins.install(source.url, { kind: source.kind });
+            update({ url: "" });
+        }, "Plugin added. Turn it on with its switch.");
+        return React.createElement(Native.ScrollView || View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
+            loadError ? React.createElement(Section, { title: "Something went wrong", note: String(loadError) },
+                React.createElement(Row, { title: "Your saved settings didn't load. Try again", onPress: () => perform(retry) })) : null,
+            React.createElement(Section, { title: "Plugins" },
+                current.plugins.length ? current.plugins.map(item => React.createElement(PluginRow, { key: item.id, item }))
+                    : React.createElement(Text, { muted: true, style: { padding: 16 } }, "You don't have any plugins yet.")),
+            React.createElement(Section, { title: "Add a plugin", note: "A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
+                Native.TextInput ? React.createElement(View, { style: { padding: 16 } },
+                    React.createElement(Native.TextInput, { value: current.url, editable: !current.busy, onChangeText: url => { if (!state.busy) update({ url }); },
+                        placeholder: "Paste a plugin link", placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false, keyboardType: "url", accessibilityLabel: "Plugin link",
+                        style: { color: palette.text, backgroundColor: palette.background, borderRadius: 12, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 12 } }),
+                    React.createElement(Button, { title: "Add plugin", disabled: !current.url.trim(), onPress: add }),
+                    current.notice ? React.createElement(Text, { muted: true, style: { marginTop: 10, ...(current.failed ? { color: "#F2555A" } : null) } }, current.notice) : null)
+                    : React.createElement(Text, { muted: true, style: { padding: 16 } }, "Plugins can't be added in this version of Discord.")),
+            React.createElement(Section, { title: "Korg's color", note: "Changes this page and the K button. Discord itself keeps its own colors." },
+                Object.keys(K.themes.palettes).map(name => React.createElement(Row, { key: name, title: name[0].toUpperCase() + name.slice(1), dot: K.themes.palettes[name].accent,
+                    selected: name === current.theme, mark: name === current.theme ? "✓" : "", onPress: () => perform(() => K.themes.select(name)) }))),
+            canOpenDiagnostics ? React.createElement(Section, { title: "Help", note: "Shows technical details you can copy when something isn't working." },
+                React.createElement(Row, { title: "Show diagnostics", mark: "›", onPress: () => tellControls("diagnostics") })) : null);
     }
     function Settings() {
         const render = useState();
@@ -328,9 +379,11 @@
         const palette = colors();
         const View = Native.View;
         const panel = React.createElement(Native.SafeAreaView || View, { style: { flex: 1, backgroundColor: palette.background } },
-            React.createElement(View, { style: { flex: 1, padding: 18 } },
-                React.createElement(View, { style: { flex: 1 } }, React.createElement(SettingsContent)),
-                React.createElement(Button, { title: "Close", onPress: close })));
+            React.createElement(View, { style: { flex: 1, paddingHorizontal: 16, paddingTop: 12 } },
+                React.createElement(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: 20 } },
+                    React.createElement(Native.Text, { style: { flex: 1, color: palette.text, fontSize: 24, fontWeight: "700" } }, "Korg"),
+                    React.createElement(Button, { title: "Done", onPress: close })),
+                React.createElement(View, { style: { flex: 1 } }, React.createElement(SettingsContent))));
         if (Native.Modal) return React.createElement(Native.Modal, { visible: state.visible, animationType: "slide", onRequestClose: close }, panel);
         return state.visible ? React.createElement(View, { style: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 } }, panel) : null;
     }
@@ -341,7 +394,7 @@
         const Guard = getBoundary();
         const content = React.createElement(SettingsContent);
         const failed = React.createElement(Text, null, "Korg's settings could not be drawn. The Korg diagnostics button has the details.");
-        return React.createElement(Native.View, { style: { flex: 1, padding: 18, backgroundColor: colors().background } },
+        return React.createElement(Native.View, { style: { flex: 1, paddingHorizontal: 16, paddingTop: 20, backgroundColor: colors().background } },
             Guard ? React.createElement(Guard, { fallback: failed }, content) : content);
     }
     // ---- The wrapper the app is rendered inside ---------------------------------------------------------------------
@@ -375,7 +428,7 @@
         hostState.renders += 1;
         if (hostState.phase !== "rendered") { hostState.phase = "rendered"; report(); hostReady(); }
         return React.createElement(Native.View, { pointerEvents: "box-none", style: { position: "absolute", top: 0, right: 12, bottom: CONTROL_BOTTOM, alignItems: "flex-end", justifyContent: "flex-end" } },
-            React.createElement(Button, { title: "K", onPress: open }),
+            React.createElement(Button, { title: "K", onPress: open, style: { width: 44, paddingHorizontal: 0 } }),
             React.createElement(Settings));
     }
     // The wrapper's own View sits outside the error boundary, so a type React cannot render would take the app down.
