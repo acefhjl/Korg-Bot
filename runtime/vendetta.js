@@ -311,11 +311,17 @@
         const target = isObject(loaded) ? loaded : {};
         const { proxy, emitter } = createProxy(target);
         let queued = false;
+        let writes = Promise.resolve();
         const save = () => {
             // One write for a burst of changes made in the same turn.
             if (queued) return;
             queued = true;
-            Promise.resolve().then(() => { queued = false; return backend.set(target); }).catch(error => K.reportError("Plugin storage could not be saved", error));
+            Promise.resolve().then(() => {
+                queued = false;
+                // Each write waits for the one before, so an older copy never ends up on top.
+                const copy = JSON.parse(JSON.stringify(target));
+                writes = writes.then(() => backend.set(copy)).catch(error => K.reportError("Plugin storage could not be saved", error));
+            }).catch(error => K.reportError("Plugin storage could not be saved", error));
         };
         emitter.on("SET", save);
         emitter.on("DEL", save);

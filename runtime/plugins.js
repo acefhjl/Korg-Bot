@@ -152,8 +152,11 @@
         // Some bundles wrap the plugin in a function that returns it.
         if (typeof value === "function" && value.length === 0 && item.manifestUrl) {
             const made = value();
-            // An async function is the plugin's own start, already under way; anything else returned is the plugin.
-            value = made && typeof made.then === "function" ? { onLoad: () => made } : made && made.default || made || {};
+            // An async function is the plugin's own start, already under way, and a returned function is how to undo a
+            // start that already happened. Any other result is the plugin.
+            if (made && typeof made.then === "function") value = { onLoad: () => made };
+            else if (typeof made === "function" && !made.default) value = { onUnload: made };
+            else value = made && made.default || made || {};
         }
         if (typeof value === "function") value = { onLoad: value };
         if (!value || typeof value !== "object") throw new Error("Plugin bundle must export an object or lifecycle function");
@@ -169,11 +172,12 @@
     let hooks = 0;
     async function inHook(callback) { hooks += 1; try { return await callback(); } finally { hooks -= 1; } }
     // For plugins that manage other plugins. Work asked for while a plugin starts or stops can only run afterwards, so
-    // that plugin is not made to wait for it: it would wait forever.
+    // that plugin is not made to wait for it: it would wait forever. It runs in the order asked, each after the last, so
+    // a plugin can be installed and then started.
+    let later = Promise.resolve();
     function manage(work) {
-        const result = work();
-        if (!hooks) return result;
-        result.catch(error => K.log.error("A plugin could not change another one", error));
+        if (!hooks) return work();
+        later = later.then(work).catch(error => K.log.error("A plugin could not change another one", error));
         return Promise.resolve();
     }
     async function start(item) {

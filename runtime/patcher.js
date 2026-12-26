@@ -51,6 +51,7 @@
                 let value;
                 const original = (...replacementArgs) => {
                     called = true;
+                    hostError = undefined;
                     try { value = next.apply(receiver, replacementArgs); } catch (error) { hostError = { error }; throw error; }
                     return value;
                 };
@@ -59,6 +60,7 @@
                     // The original's own errors pass through; a broken patch falls back to stock behavior.
                     if (hostError && hostError.error === error) throw error;
                     report(patch, error);
+                    if (hostError) throw hostError.error;
                     return called ? value : next.apply(receiver, args);
                 }
             }

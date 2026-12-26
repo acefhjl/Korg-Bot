@@ -105,8 +105,20 @@
         });
         return { content, size: blob.size };
     }
+    // The files and the name are two values. If the second can't be saved, the first goes back to what it was.
+    function saveFont(files, chosen) {
+        const before = read(FONT_FILES);
+        save(FONT_FILES, files);
+        try { save(FONT, chosen); }
+        catch (error) {
+            try { save(FONT_FILES, before); } catch (undo) { K.log.error("The earlier font could not be put back", undo); }
+            throw error;
+        }
+        font = chosen;
+        emit();
+    }
     async function selectFont(next) {
-        if (!next) { save(FONT, null); save(FONT_FILES, null); font = null; emit(); return; }
+        if (!next) { saveFont(null, null); return; }
         const urls = Array.from(new Set(Object.values(next.main)));
         const contents = [];
         let size = 0;
@@ -118,10 +130,7 @@
             contents.push(file.content);
         }
         // The loader reads this once per start: each file one time, and which of Discord's fonts it stands in for.
-        save(FONT_FILES, { files: contents, names: Object.fromEntries(Object.entries(next.main).map(([name, url]) => [name, urls.indexOf(url)])) });
-        font = { name: next.name, savedAt: Date.now() };
-        save(FONT, font);
-        emit();
+        saveFont({ files: contents, names: Object.fromEntries(Object.entries(next.main).map(([name, url]) => [name, urls.indexOf(url)])) }, { name: next.name, savedAt: Date.now() });
     }
 
     K.looks = {

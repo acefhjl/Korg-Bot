@@ -51,14 +51,17 @@
     }
     const CODES = /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|twclid|ttclid|igsh|igshid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok|vero_id|oly_anon_id|oly_enc_id|ref_src|ref_url|share_id|si|feature)$/i;
     function cleanLinks(text) {
-        return text.replace(/https?:\/\/[^\s<>()]+/gi, link => {
+        return text.replace(/https?:\/\/[^\s<>()]+/gi, found => {
+            // The end of a sentence, or of bold text, is not part of the link.
+            const link = found.replace(/[.,!?;:*|~"'\]]+$/, "");
+            const rest = found.slice(link.length);
             const parts = /^([^?#]*)\?([^#]*)(#.*)?$/.exec(link);
-            if (!parts) return link;
+            if (!parts) return found;
             const social = /^https?:\/\/(?:[\w-]+\.)*(?:twitter|x)\.com\//i.test(link);
             const all = parts[2].split("&");
             const kept = all.filter(pair => { const name = pair.split("=")[0]; return !CODES.test(name) && !(social && /^[st]$/.test(name)); });
-            if (kept.length === all.length) return link;
-            return parts[1] + (kept.length ? `?${kept.join("&")}` : "") + (parts[3] || "");
+            if (kept.length === all.length) return found;
+            return parts[1] + (kept.length ? `?${kept.join("&")}` : "") + (parts[3] || "") + rest;
         });
     }
     const cleanMessage = message => { if (isOn("cleanLinks") && message && typeof message.content === "string") message.content = cleanLinks(message.content); };
@@ -112,7 +115,7 @@
         messageActions: [value => has(value, "sendMessage", "editMessage", "deleteMessage"), value => {
             scope.before("sendMessage", value, args => { cleanMessage(args[1]); });
             scope.before("editMessage", value, args => { cleanMessage(args[2]); });
-            scope.before("deleteMessage", value, args => { ownDeletes.add(args[1]); });
+            scope.before("deleteMessage", value, args => { if (isOn("deleted")) ownDeletes.add(args[1]); });
         }],
         messages: [store("MessageStore")],
         users: [store("UserStore")],

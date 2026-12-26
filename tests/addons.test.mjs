@@ -244,6 +244,7 @@ test("built-in switches: tracking is dropped, links are cleaned, and typing is h
     assert.equal(clean("https://x.com/a/status/1?s=20&t=abc"), "https://x.com/a/status/1");
     assert.equal(clean("https://a.test/?s=words&t=5"), "https://a.test/?s=words&t=5");
     assert.equal(clean("[a](https://a.test/?utm_source=1)[b](https://b.test/?id=2)"), "[a](https://a.test/)[b](https://b.test/?id=2)");
+    assert.equal(clean("See https://a.test/?utm_source=x. **https://b.test/?igsh=1** https://c.test/?id=1."), "See https://a.test/. **https://b.test/** https://c.test/?id=1.");
 });
 
 test("messages other people delete or edit stay readable, and your own act as usual", async () => {
@@ -332,4 +333,54 @@ test("theme changes made at once all count, and an updated copy of the theme in 
     await Promise.all([discordThemes.install(URL_A), discordThemes.install("https://example.test/b.json")]);
     assert.deepEqual(plain(discordThemes.list().map(theme => theme.name)), ["A", "B"]);
     assert.equal(discordThemes.status().restartNeeded, true);
+});
+
+test("work a plugin asks for while starting runs in order, and a start that returns its own undo is kept", async () => {
+    const other = "https://example.test/other/";
+    const host = start({ responses: {
+        [`${other}manifest.json`]: JSON.stringify({ name: "Other", main: "index.js" }), [`${other}index.js`]: "({ onLoad() {} })",
+        [PLUGIN]: `({ async onLoad() { await vendetta.plugins.installPlugin("${other}", false); await vendetta.plugins.startPlugin("${other}"); } })`,
+        "https://example.test/undo/manifest.json": JSON.stringify({ name: "Undo", main: "index.js" }),
+        "https://example.test/undo/index.js": "(() => { globalThis.log = ['start']; return () => { globalThis.log.push('stop'); }; })",
+    } });
+    const { plugins } = host.K;
+    const item = await plugins.install(PLUGIN);
+    await plugins.setEnabled(item.id, true);
+    for (let turn = 0; turn < 20; turn++) await settle();
+    assert.equal(plugins.list().find(entry => entry.name === "Other").enabled, true);
+    const undo = await plugins.install("https://example.test/undo/", { kind: "manifest" });
+    await plugins.setEnabled(undo.id, true);
+    assert.deepEqual(plain(host.context.log), ["start"]);
+    await plugins.setEnabled(undo.id, false);
+    assert.deepEqual(plain(host.context.log), ["start", "stop"]);
+});
+
+test("a slow save never overwrites a newer one, and a font that is only half saved is put back", async () => {
+    const font = name => ({ name, main: { "ggsans-Normal": `https://example.test/${name}.ttf` } });
+    const host = start({ responses: { "https://example.test/One.ttf": "one", "https://example.test/Two.ttf": "two" } });
+    const releases = [];
+    const written = [];
+    const storage = await host.K.vendetta.createStorage({ get: async () => ({}), set: value => new Promise(resolve => releases.push(() => { written.push(plain(value)); resolve(); })) });
+    storage.a = 1; await settle();
+    storage.a = 2; await settle();
+    assert.equal(releases.length, 1, "the second save waits");
+    releases[0](); await settle();
+    releases[1](); await settle();
+    assert.deepEqual(written, [{ a: 1 }, { a: 2 }]);
+    await host.K.looks.selectFont(font("One"));
+    const before = host.disk.get("korg.font:files");
+    const set = host.disk.set.bind(host.disk);
+    host.disk.set = (key, value) => { if (key === "korg.font:selected") throw new Error("full"); return set(key, value); };
+    await assert.rejects(host.K.looks.selectFont(font("Two")), /full/);
+    assert.equal(host.disk.get("korg.font:files"), before);
+    assert.equal(host.K.looks.status().font, "One");
+});
+
+test("a patch that hides the original's error behind its own still lets that error through, without a second call", () => {
+    const { K } = start();
+    let calls = 0;
+    const target = { run() { calls++; throw new Error("original"); } };
+    K.patcher.createScope("wrap").instead("run", target, (args, original) => { try { return original(...args); } catch { throw new Error("wrapped"); } });
+    assert.throws(() => target.run(), /original/);
+    assert.equal(calls, 1);
 });
