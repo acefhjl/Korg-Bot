@@ -104,8 +104,8 @@
             case "LOAD_MESSAGES_SUCCESS":
                 if (isOn("blocked") && Array.isArray(action.messages)) {
                     const left = action.messages.filter(message => !isBlocked(message));
-                    // An empty page would look like the start of the chat.
-                    if (left.length) action.messages = left;
+                    // Discord asks for the next page from the oldest message it has, so one must stay. Newest come first.
+                    action.messages = left.length ? left : action.messages.slice(-1);
                 }
                 return false;
         }

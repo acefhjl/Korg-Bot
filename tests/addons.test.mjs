@@ -463,7 +463,7 @@ test("built-in switches for replies, blocked people, typing, effects, vibration 
     const run = () => {
         const reply = { type: "CREATE_PENDING_REPLY", shouldMention: true };
         const page = { type: "LOAD_MESSAGES_SUCCESS", messages: [message("bad"), message("ok")] };
-        const all = { type: "LOAD_MESSAGES_SUCCESS", messages: [message("bad")] };
+        const all = { type: "LOAD_MESSAGES_SUCCESS", messages: [message("bad"), message("bad"), message("bad")] };
         [reply, page, all].forEach(action => assert.equal(intercept(action), false));
         intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "7", type: 1 } });
         intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "8", type: 3 } });
@@ -471,7 +471,7 @@ test("built-in switches for replies, blocked people, typing, effects, vibration 
         return [reply.shouldMention, page.messages.length, all.messages.length, intercept({ type: "TYPING_START" }), intercept({ type: "BURST_REACTION_EFFECT_PLAY" }),
             intercept({ type: "MESSAGE_CREATE", message: message("bad") }), intercept({ type: "MESSAGE_CREATE", message: message("ok") }), taps, toasts.length];
     };
-    assert.deepEqual(run(), [true, 2, 1, false, false, false, false, 1, 0], "nothing changes while they are off");
+    assert.deepEqual(run(), [true, 2, 3, false, false, false, false, 1, 0], "nothing changes while they are off");
     for (const id of ["quietReplies", "blocked", "othersTyping", "superReactions", "vibration", "unfriended"]) builtins.set(id, true);
     assert.deepEqual(run(), [false, 1, 1, true, true, true, false, 1, 1]);
     assert.deepEqual(toasts, ["user7 is no longer your friend"]);

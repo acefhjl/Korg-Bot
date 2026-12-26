@@ -575,6 +575,7 @@
     }
     function KorgColor() {
         return React.createElement(Scroll, null,
+            state.failed ? React.createElement(Notice) : null,
             React.createElement(Section, { note: "Changes Korg's own pages and the K button. To recolor Discord itself, add a theme." },
                 Object.keys(K.themes.palettes).map(name => React.createElement(Row, { key: name, title: name[0].toUpperCase() + name.slice(1), dot: K.themes.palettes[name].accent,
                     selected: name === state.theme, mark: name === state.theme ? "✓" : "", onPress: () => perform(() => K.themes.select(name)) }))));
