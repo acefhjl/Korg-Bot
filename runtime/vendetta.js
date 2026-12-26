@@ -390,9 +390,9 @@
         return visit(tree, 0);
     }
     const findInReactTree = (tree, filter) => findInTree(tree, filter, { walkable: ["props", "children", "child", "sibling"] });
-    async function safeFetch(input, options = {}, timeout = 10000) {
+    async function safeFetch(input, options, timeout) {
         const controller = typeof AbortController === "function" ? new AbortController() : null;
-        const timer = controller && setTimeout(() => controller.abort(), timeout);
+        const timer = controller && setTimeout(() => controller.abort(), timeout || 10000);
         try {
             const response = await fetch(input, { ...(controller ? { signal: controller.signal } : {}), ...options });
             if (!response.ok) throw new Error(`Request failed (HTTP ${response.status})`);

@@ -21,7 +21,8 @@
             try { listener(snapshot()); } catch (error) { K.log.warn("Plugin listener failed", error); }
         }
     }
-    async function persist(items = entries) {
+    async function persist(changed) {
+        const items = changed || entries;
         await storage.AsyncStorage.setItem("registry", JSON.stringify({ version: 1, plugins: Array.from(items.values()) }));
         if (typeof storage.flush === "function") await storage.flush();
     }
@@ -304,7 +305,8 @@
         });
     }
     // Saves a plugin written on the phone: a new one without `id`, otherwise new code for that one.
-    async function write({ id, name, source }) {
+    async function write(details) {
+        const { id, name, source } = details;
         await initialize();
         if (!String(name || "").trim()) throw new Error("Give the plugin a name");
         if (!String(source || "").trim()) throw new Error("The plugin has no code yet");

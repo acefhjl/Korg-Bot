@@ -256,10 +256,10 @@
             return () => subscribers.delete(listener);
         }, []);
     }
-    async function perform(callback, done = "") {
+    async function perform(callback, done) {
         if (state.busy) return;
         update({ busy: true, notice: "Working…", failed: false });
-        try { await callback(); update({ notice: typeof done === "function" ? done() : done }); }
+        try { await callback(); update({ notice: typeof done === "function" ? done() : done || "" }); }
         catch (error) { update({ notice: String(error && error.message || error), failed: true }); }
         finally { update({ busy: false, plugins: K.plugins.list() }); }
     }
