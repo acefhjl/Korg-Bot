@@ -566,7 +566,7 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     assert.equal(config.KORG_SETTINGS.useTitle(), "Korg");
     assert.equal(config.KORG_SETTINGS.parent, null);
     assert.equal(config.KORG_SETTINGS.screen.route, "KORG_SETTINGS");
-    assert.deepEqual(Object.keys(config), ["ACCOUNT", "KORG_SETTINGS", "VendettaCustomPage", "BUNNY_CUSTOM_PAGE"], "one row, and the two pages plugins open by name");
+    assert.deepEqual(Object.keys(config).filter(key => !key.startsWith("KORG_PAGE_")), ["ACCOUNT", "KORG_SETTINGS", "VendettaCustomPage", "BUNNY_CUSTOM_PAGE"], "one row, and the two pages plugins open by name");
     assert.equal(config.VendettaCustomPage.screen.route, "VendettaCustomPage");
     // The root settings list is the one that names Discord's ACCOUNT row.
     const sections = [
@@ -586,19 +586,33 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
     // The page draws Korg's settings itself; nothing is presented on top of Discord's own screens.
     host.publishAll(context);
     const Page = config.KORG_SETTINGS.screen.getComponent();
-    const page = Page({});
+    const visited = [];
+    const navigation = { navigate: (name, params) => visited.push([name, params]) };
+    const page = Page({ navigation });
     const contents = page.props.children.props.children;
-    const drawn = contents.type(contents.props);
-    const labels = [];
-    (function visit(node) {
-        if (Array.isArray(node)) { node.forEach(visit); return; }
-        if (typeof node === "string") { labels.push(node); return; }
-        if (!node || !node.props) return;
-        if (node.props.title) labels.push(node.props.title);
-        visit(node.props.children);
-    })(drawn);
-    assert.ok(labels.includes("Add"), "the page shows the plugin installer");
-    assert.ok(labels.includes("Ember"), "the page shows the palettes");
+    // Draws function components down to the names and labels they show.
+    const draw = node => {
+        const seen = { labels: [], press: {} };
+        (function visit(item) {
+            if (Array.isArray(item)) { item.forEach(visit); return; }
+            if (typeof item === "string") { seen.labels.push(item); return; }
+            if (!item || !item.props) return;
+            if (item.props.title) { seen.labels.push(item.props.title); seen.press[item.props.title] = item.props.onPress; }
+            if (typeof item.type === "function" && !item.type.prototype?.render) visit(item.type(item.props));
+            else visit(item.props.children);
+        })(node);
+        return seen;
+    };
+    const main = draw(contents);
+    assert.ok(main.labels.includes("Plugins") && main.labels.includes("Korg's color"), "the first page lists Korg's pages");
+    // Each row opens a page of Discord's own navigator, which draws the title and the only back arrow.
+    main.press.Plugins();
+    main.press["Korg's color"]();
+    assert.deepEqual(plain(visited), [["KORG_PAGE_PLUGINS", { page: "plugins", title: "Plugins" }], ["KORG_PAGE_COLOR", { page: "color", title: "Korg's color" }]]);
+    const opened = ([route, params]) => draw(config[route].screen.getComponent()({ route: { params }, navigation }).props.children.props.children);
+    assert.ok(opened(visited[0]).labels.includes("Add"), "the plugins page shows the installer");
+    assert.ok(opened(visited[1]).labels.includes("Ember"), "the color page shows the palettes");
+    assert.ok(!opened(visited[0]).labels.some(label => /back/i.test(label)));
     // A page that cannot be drawn says so instead of leaving an empty screen.
     const guard = new page.props.children.type(page.props.children.props);
     guard.state = { failed: true };
