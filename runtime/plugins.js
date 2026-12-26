@@ -97,15 +97,19 @@
         }
         return manifest;
     }
+    function isJsonObject(text) {
+        if (!/^\s*\{/.test(text)) return false;
+        try { return Boolean(JSON.parse(text)); } catch { return false; }
+    }
     async function resolveSource(input, kind) {
         const url = validHttps(input);
-        if (kind === "bundle") {
-            const bundle = await fetchText(url, MAX_SOURCE);
-            const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
-            return { ...bundle, name, description: "", manifestUrl: null, manifest: { name } };
-        }
-        if (kind !== "manifest") throw new Error("Choose a bundle URL or a manifest URL");
+        if (kind !== "bundle" && kind !== "manifest") throw new Error("Choose a bundle URL or a manifest URL");
         const result = await fetchText(url, MAX_SOURCE);
+        // A link need not say what it leads to. A JSON object is never a plugin script, so it is a manifest.
+        if (kind === "bundle" && !isJsonObject(result.text)) {
+            const name = url.split(/[?#]/)[0].split("/").pop() || "Remote plugin";
+            return { ...result, name, description: "", manifestUrl: null, manifest: { name } };
+        }
         const manifest = parseManifest(result.text);
         const bundle = await fetchText(resolveRelative(result.url, manifest.main || "index.js"), MAX_SOURCE);
         return { ...bundle, name: manifest.name.trim(), description: typeof manifest.description === "string" ? manifest.description : "", manifestUrl: result.url, manifest };
