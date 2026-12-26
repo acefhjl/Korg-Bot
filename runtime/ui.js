@@ -321,7 +321,8 @@
             item.error ? React.createElement(Text, { muted: true, style: { color: "#F2555A", paddingHorizontal: 16, paddingBottom: 10 } }, item.error) : null,
             state.openPlugin === item.id ? React.createElement(View, null,
                 item.hasSettings ? React.createElement(Row, { title: "Plugin settings", mark: "›", onPress: () => update({ settingsId: item.id }) }) : null,
-                React.createElement(Row, { title: "Check for an update", onPress: () => perform(() => K.plugins.update(item.id), `${item.name} is up to date.`) }),
+                item.local ? React.createElement(Row, { title: "Edit code", mark: "›", onPress: () => update({ screen: { name: "editor", id: item.id, title: item.name, code: K.plugins.getSource(item.id) }, notice: null }) })
+                    : React.createElement(Row, { title: "Check for an update", onPress: () => perform(() => K.plugins.update(item.id), `${item.name} is up to date.`) }),
                 // Removing deletes the plugin at once, so it takes a second tap.
                 React.createElement(Row, { danger: true, title: state.removing === item.id ? "Tap again to remove" : "Remove", onPress: () => {
                     if (state.removing !== item.id) { update({ removing: item.id }); return undefined; }
@@ -353,6 +354,54 @@
         else if (await addFont(source)) return "Font added. Close Discord and open it again to see it.";
         else await K.plugins.install(source.url, { kind: source.kind });
         return theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch.";
+    }
+    // ---- Developer tools --------------------------------------------------------------------------------------------
+    const STARTER = `({
+  onLoad() {
+    // Runs when the plugin is turned on.
+    vendetta.ui.toasts.showToast("Hello from my plugin");
+  },
+  onUnload() {
+    // Undo what onLoad did.
+  }
+})`;
+    const MONOSPACE = { fontFamily: "Menlo", fontSize: 13 };
+    const LEVELS = { error: "#F2555A", warn: "#F0B232", input: "#5865F2" };
+    function CodeInput(props) {
+        const palette = colors();
+        return React.createElement(Native.TextInput, { multiline: true, value: props.value, onChangeText: props.onChange, placeholder: props.placeholder, placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false,
+            spellCheck: false, smartInsertDelete: false, accessibilityLabel: props.label, textAlignVertical: "top",
+            style: { ...MONOSPACE, color: palette.text, backgroundColor: palette.background, borderRadius: 12, padding: 12, minHeight: props.height, maxHeight: props.height * 2, marginBottom: 12 } });
+    }
+    function DeveloperTools() {
+        const palette = colors();
+        const { screen } = state;
+        const change = next => update({ screen: { ...state.screen, ...next } });
+        const page = (...children) => React.createElement(Native.ScrollView || Native.View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
+            React.createElement(Button, { title: "Back", onPress: () => update({ screen: screen.name === "editor" && screen.fromTools ? { name: "tools", code: "" } : null, notice: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }), ...children);
+        const notice = state.notice ? React.createElement(Text, { muted: true, style: { marginTop: 10, ...(state.failed ? { color: "#F2555A" } : null) } }, state.notice) : null;
+        if (screen.name === "editor") return page(
+            React.createElement(Section, { title: screen.id ? "Edit plugin" : "New plugin", note: "The code gets the Vendetta plugin API as vendetta. Saving restarts the plugin if it's on." },
+                React.createElement(Native.View, { style: { padding: 16 } },
+                    React.createElement(Native.TextInput, { value: screen.title, onChangeText: title => change({ title }), placeholder: "Name", placeholderTextColor: palette.muted, autoCorrect: false, accessibilityLabel: "Plugin name",
+                        style: { color: palette.text, backgroundColor: palette.background, borderRadius: 12, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 12 } }),
+                    React.createElement(CodeInput, { value: screen.code, onChange: code => change({ code }), label: "Plugin code", height: 260 }),
+                    React.createElement(Button, { title: "Save", onPress: () => perform(async () => {
+                        const saved = await K.plugins.write({ id: state.screen.id, name: state.screen.title, source: state.screen.code });
+                        change({ id: saved.id });
+                    }, "Saved. Turn it on with its switch on the main page.") }), notice)));
+        const lines = K.devtools.entries.slice(-60).reverse();
+        return page(
+            React.createElement(Section, { title: "Run code", note: "Runs inside Discord right away. Never paste code someone sent you: it could take over your account." },
+                React.createElement(Native.View, { style: { padding: 16 } },
+                    React.createElement(CodeInput, { value: screen.code, onChange: code => change({ code }), label: "Code to run", placeholder: "vendetta.metro.findByStoreName(\"UserStore\").getCurrentUser()", height: 80 }),
+                    React.createElement(Button, { title: "Run", disabled: !screen.code.trim(), onPress: () => { K.devtools.run(state.screen.code); } }))),
+            React.createElement(Section, { title: "Plugins" },
+                React.createElement(Row, { title: "Write a plugin", mark: "›", onPress: () => update({ screen: { name: "editor", fromTools: true, id: null, title: "", code: STARTER }, notice: null }) })),
+            React.createElement(Section, { title: "Console", note: "Newest first. Recording started when you first opened this page." },
+                lines.length ? React.createElement(Row, { key: "clear", title: "Clear", onPress: () => { K.devtools.clear(); update({}); } }) : null,
+                lines.length ? lines.map(line => React.createElement(Native.Text, { key: String(line.id), selectable: true, style: { ...MONOSPACE, color: LEVELS[line.level] || palette.text, paddingHorizontal: 16, paddingVertical: 8 } }, line.level === "input" ? `> ${line.text}` : line.text))
+                    : React.createElement(Text, { muted: true, style: { padding: 16 } }, "Nothing yet.")));
     }
     // ---- The community lists ----------------------------------------------------------------------------------------
     const PAGE = 30;
@@ -418,7 +467,7 @@
                             : found.slice(0, shown).map(item => React.createElement(CatalogRow, { key: item.url, item, kind, installed: has(item) })),
                 found.length > shown ? React.createElement(Row, { key: "more", title: "Show more", onPress: () => change({ shown: shown + PAGE }) }) : null));
     }
-    function close() { if (!state.busy) update({ visible: false, settingsId: null, catalog: null }); }
+    function close() { if (!state.busy) update({ visible: false, settingsId: null, catalog: null, screen: null }); }
     function open() { update({ visible: true }); }
     // The settings themselves, shared by the page inside Discord's settings and the sheet the K control opens.
     function SettingsContent() {
@@ -437,6 +486,7 @@
         if (pluginSettings) return React.createElement(View, { style: { flex: 1 } },
             React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
             typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)));
+        if (current.screen) return React.createElement(DeveloperTools);
         if (current.catalog) return React.createElement(current.catalog.kind === "icons" || current.catalog.kind === "fonts" ? Choices : Catalog);
         const add = () => perform(async () => {
             const added = await addFrom(state.url);
@@ -457,6 +507,11 @@
                     if (state.removing !== themeState.selected) { update({ removing: themeState.selected }); return undefined; }
                     return perform(async () => { await K.discordThemes.remove(themeState.selected); update({ removing: null }); });
                 } }) : null) : null,
+            K.builtins ? React.createElement(Section, { title: "Built in" },
+                K.builtins.list().map(item => React.createElement(View, { key: item.id, style: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center" } },
+                    React.createElement(View, { style: { flex: 1, marginRight: 12 } }, React.createElement(Text, null, item.name), React.createElement(Text, { muted: true }, item.description)),
+                    Native.Switch ? React.createElement(Native.Switch, { value: item.enabled, disabled: current.busy || paused, onValueChange: () => perform(() => K.builtins.set(item.id, !item.enabled)), accessibilityLabel: item.name, trackColor: { true: palette.accent } })
+                        : React.createElement(Button, { title: item.enabled ? "Turn off" : "Turn on", onPress: () => perform(() => K.builtins.set(item.id, !item.enabled)) })))) : null,
             K.catalog ? React.createElement(Section, { title: "Find more" },
                 React.createElement(Row, { title: "Browse plugins", mark: "›", onPress: () => browse("plugins") }),
                 K.discordThemes ? React.createElement(Row, { title: "Browse themes", mark: "›", onPress: () => browse("themes") }) : null,
@@ -473,6 +528,8 @@
             React.createElement(Section, { title: "Korg's color", note: "Changes this page and the K button. To recolor Discord itself, add a theme above." },
                 Object.keys(K.themes.palettes).map(name => React.createElement(Row, { key: name, title: name[0].toUpperCase() + name.slice(1), dot: K.themes.palettes[name].accent,
                     selected: name === current.theme, mark: name === current.theme ? "✓" : "", onPress: () => perform(() => K.themes.select(name)) }))),
+            K.devtools && Native.TextInput ? React.createElement(Section, { title: "Advanced" },
+                React.createElement(Row, { title: "Developer tools", mark: "›", onPress: () => { K.devtools.record(); update({ screen: { name: "tools", code: "" }, notice: null }); } })) : null,
             canOpenDiagnostics ? React.createElement(Section, { title: "Help", note: "Shows technical details you can copy when something isn't working." },
                 React.createElement(Row, { title: "Show diagnostics", mark: "›", onPress: () => tellControls("diagnostics") })) : null);
     }
@@ -708,6 +765,8 @@
             K.plugins.subscribe(plugins => update({ plugins }));
             if (K.discordThemes) K.discordThemes.subscribe(() => update({}));
             if (K.looks) K.looks.subscribe(() => update({}));
+            if (K.builtins) K.builtins.subscribe(() => update({}));
+            if (K.devtools) K.devtools.subscribe(() => { if (state.screen && state.screen.name === "tools") update({}); });
             if (typeof K.themes.subscribe === "function") K.themes.subscribe((palette, theme) => notifyTheme(palette, theme));
         }
         // At boot this finds nothing and costs nothing; when called later it looks for anything still missing.

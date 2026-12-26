@@ -27,7 +27,7 @@ Python packaging requires Python 3.11+. These are the verification commands; the
 
 The local build produces:
 
-- `dist/korg.js`: the fourteen runtime modules in a fixed order, syntax-checked as JavaScript.
+- `dist/korg.js`: the sixteen runtime modules in a fixed order, syntax-checked as JavaScript.
 - `dist/manifest.json`: `KorgOriginalRuntime` identity, per-source SHA-256 hashes, `plugins: []`, and `dependencies: []`.
 
 No Rain source, upstream lockfile, plugin implementation, runtime library, or Hermes compiler is downloaded. The verifier checks that the output exactly matches the hashed local inputs. These checks establish build contents, not iPhone behavior.
@@ -126,3 +126,11 @@ This is independently authored replacement work after prior source review, not a
 The same box accepts a Vendetta/Bunny theme link (formats 1 to 3). A theme takes effect the next time Discord opens: the runtime changes Discord's JavaScript color tables as they load, and the loader makes the matching native `DCDThemeColor` getters return the same colors, because messages are drawn natively. Color names that newer Discord versions replaced are mapped to their successors. A background picture is shown behind the message list.
 
 If Discord closes within ten seconds of opening twice in a row, the next start leaves plugins and the theme off and the Korg page says so. A plugin that was starting when the app ended is turned off by name.
+
+## Icon packs, fonts, built-in switches and developer tools
+
+Icon packs come from the [ThemesPlus list](https://github.com/nexpid/ThemesPlus) (packs hosted on GitHub) and are applied through React Native's own source transformer; icons a pack lacks stay Discord's. Fonts are downloaded once, saved, and returned by the loader from `+[UIFont fontWithName:size:]`. Both take effect the next time Discord opens.
+
+The built-in switches live in `runtime/builtins.js`. Block tracking is on by default: requests to `/science`, `/metrics` and `/metrics/v2` are answered locally and Sentry's JavaScript client is disabled. The native crash reporter is not changed.
+
+Developer tools run JavaScript inside Discord with the Vendetta API, show the console, and save plugins written on the phone.

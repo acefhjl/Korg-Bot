@@ -281,11 +281,29 @@
             return replace(previous, item);
         });
     }
+    // Saves a plugin written on the phone: a new one without `id`, otherwise new code for that one.
+    async function write({ id, name, source }) {
+        await initialize();
+        if (!String(name || "").trim()) throw new Error("Give the plugin a name");
+        if (!String(source || "").trim()) throw new Error("The plugin has no code yet");
+        if (utf8Size(source) > MAX_SOURCE) throw new Error("The plugin is too large");
+        return serialized(async () => {
+            const previous = id ? entries.get(id) : undefined;
+            if (id && !(previous && previous.local)) throw new Error("Only plugins written here can be edited");
+            // Entries are kept by address, so one that was never downloaded gets an address that leads nowhere.
+            const url = previous ? previous.url : `https://korg.invalid/${Date.now()}-${entries.size}.js`;
+            const item = { ...previous, id: previous ? previous.id : makeId(url), inputUrl: url, url, kind: "bundle", local: true, name: name.trim().slice(0, 100), description: "Written on this phone", manifestUrl: null,
+                manifest: { name: name.trim() }, source, enabled: previous ? previous.enabled : false, installedAt: previous ? previous.installedAt : Date.now(), updatedAt: Date.now(), error: null, options: {} };
+            return replace(previous, item);
+        });
+    }
+    const getSource = id => entries.has(id) ? entries.get(id).source : null;
     async function update(id) {
         await initialize();
         return serialized(async () => {
             const previous = entries.get(id);
             if (!previous) throw new Error("Plugin is not installed");
+            if (previous.local) throw new Error("This plugin was written here, so there is nothing to update it from");
             const resolved = await resolveSource(previous.inputUrl, previous.kind);
             return replace(previous, { ...previous, ...resolved, source: resolved.text, text: undefined, updatedAt: Date.now(), error: null });
         });
@@ -330,5 +348,5 @@
     }
     function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
     function status() { return { initialized, loading: Boolean(initialization), error: initializationError }; }
-    K.plugins = Object.freeze({ initialize, retry: initialize, resume, install, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
+    K.plugins = Object.freeze({ initialize, retry: initialize, resume, install, write, getSource, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
 })(globalThis.__KORG_INTERNAL__);
