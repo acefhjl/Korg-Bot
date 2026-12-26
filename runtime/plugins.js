@@ -140,7 +140,7 @@
         let compiled;
         let expression = true;
         // Vendetta bundles are one expression, usually ended by a semicolon and sometimes a source map comment.
-        const body = source.replace(/;\s*(?:\/\/[^\n]*\s*)*$/, "");
+        const body = source.replace(/;\s*(?:\/\/[^\n]*(?:\n\s*|$))*$/, "");
         try { compiled = new Function("vendetta", "bunny", "module", "exports", "require", `return (${body}\n);`); }
         catch (error) {
             // Only compilation may fall back. A SyntaxError thrown by plugin code must run once.
@@ -217,7 +217,11 @@
             const plugin = await inHook(async () => {
                 const made = evaluate(item, { vendetta, bunny });
                 if (typeof made.onLoad === "function") await made.onLoad();
-                if (lenient && !session.found.used) throw new Error("Nothing the plugin changes is left");
+                if (lenient && !session.found.used) {
+                    // It ran to the end, so it gets to undo what Korg can't see, such as listeners.
+                    try { if (typeof made.onUnload === "function") await made.onUnload(); } catch (error) { K.log.warn("A plugin could not undo its start", error); }
+                    throw new Error("Nothing the plugin changes is left");
+                }
                 return made;
             });
             item.partial = Boolean(session && session.missing.length);

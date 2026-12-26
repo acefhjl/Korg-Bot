@@ -485,3 +485,15 @@ test("a web page is not taken for a plugin", async () => {
     await assert.rejects(host.K.plugins.install("https://example.test/page", { kind: "bundle" }), /web page/);
     assert.equal(host.K.plugins.list().length, 0);
 });
+
+test("a long run of slashes in a plugin's code doesn't hold up its start, and an ending comment is still allowed", async () => {
+    const code = "({ onLoad() { globalThis.slashes = (globalThis.slashes || 0) + 1; } })";
+    const host = start({ responses: { "https://example.test/a.js": `${code}; // one\n// two`, "https://example.test/b.js": `var x = 1;${"/".repeat(5000)}\nmodule.exports = ${code}` } });
+    for (const name of ["a", "b"]) {
+        const { id } = await host.K.plugins.install(`https://example.test/${name}.js`, { kind: "bundle" });
+        const began = Date.now();
+        await host.K.plugins.setEnabled(id, true);
+        assert.ok(Date.now() - began < 1000);
+    }
+    assert.equal(host.context.slashes, 2);
+});
