@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
+import { test } from "node:test";
+
+const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "plugins"];
+const sources = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(new URL(`../runtime/${name}.js`, import.meta.url), "utf8")])));
+const plain = value => JSON.parse(JSON.stringify(value));
+const STATE = "korg:korg.discord.themes:state";
+const URL_A = "https://example.test/a.json";
+const PLUGIN = "https://example.test/plugin.js";
+const themeA = { spec: 2, name: "A", semanticColors: { TEXT_NORMAL: ["#abc", "hsl(0, 100%, 50%)"], BACKGROUND_PRIMARY: ["rgba(1, 2, 3, 0.5)"], TEXT_LINK: ["nonsense"] }, rawColors: { BRAND_500: "#00ff00", UNKNOWN: "#000000" } };
+
+// Korg on a small stand-in for Discord: a module system, React, and the module that holds every color.
+function start({ disk = new Map(), responses = {}, timers = [] } = {}) {
+    const records = new Map();
+    const paths = {};
+    const require = id => records.get(id)?.publicModule.exports;
+    require.getModules = () => records;
+    const define = (factory, id) => {
+        const module = { exports: {} };
+        records.set(id, { publicModule: module, isInitialized: false });
+        factory(null, require, value => value && value.default, value => value, module, module.exports, []);
+        records.get(id).isInitialized = true;
+    };
+    const context = vm.createContext({
+        console, URL, TextEncoder, AbortController, __r: require, __d: define,
+        setTimeout: (callback, delay) => timers.push({ callback, delay }), clearTimeout() {},
+        fetch: async url => ({ ok: url in responses, status: url in responses ? 200 : 404, url, headers: { get: () => null }, text: async () => responses[url] }),
+        __KORG_NATIVE__: { report() {}, storage(operation, key, value) {
+            if (operation === "get") return disk.has(key) ? disk.get(key) : undefined;
+            if (operation === "set") disk.set(key, value); else if (operation === "remove") disk.delete(key); else return JSON.stringify([...disk.keys()]);
+            return undefined;
+        } },
+    });
+    for (const name of names) vm.runInContext(sources[name], context, { filename: `${name}.js` });
+    const entry = (raw, opacity = 1) => ({ raw, opacity });
+    const each = make => Object.fromEntries(["light", "dark", "darker", "midnight"].map(theme => [theme, make(theme)]));
+    const tokens = {
+        RawColor: { BLACK: "#000000", WHITE: "#ffffff", BRAND_500: "#5865f2" },
+        SemanticColor: {
+            TEXT_DEFAULT: each(theme => entry(theme === "light" ? "BLACK" : "WHITE")), BACKGROUND_BASE_LOWER: each(theme => entry(theme === "light" ? "WHITE" : "BLACK")),
+            TEXT_LINK: each(() => entry("BRAND_500")), CONTROL_BRAND: each(() => entry("BRAND_500", 0.5)), BORDER_SUBTLE: each(() => entry("BLACK", 0.2)),
+        },
+    };
+    const React = { createElement: (type, props, ...children) => ({ $$typeof: "element", type, props: { ...props, ...(children.length ? { children: children.length > 1 ? children : children[0] } : {}) } }),
+        isValidElement: value => Boolean(value && value.$$typeof === "element"), useState: () => [0, () => {}], useEffect() {}, useReducer: () => [0, () => {}] };
+    React.cloneElement = (element, props, ...children) => React.createElement(element.type, { ...element.props, ...props }, ...children);
+    const publish = (id, exports) => context.__d((_g, _r, _d, _a, module) => { module.exports = exports; }, id);
+    return { K: context.__KORG_INTERNAL__, context, disk, tokens, React, publish, paths, timers };
+}
+const settle = async () => { for (let turn = 0; turn < 20; turn++) await Promise.resolve(); };
+const saved = theme => new Map([[STATE, JSON.stringify({ selected: URL_A, themes: { [URL_A]: { name: "A", description: "", data: theme } } })]]);
+
+test("a selected theme recolors Discord's own tables as they load, mapping names Discord has replaced", () => {
+    const host = start({ disk: saved(themeA) });
+    host.publish(5, host.tokens);
+    const { RawColor, SemanticColor } = host.tokens;
+    const shown = (name, theme) => RawColor[SemanticColor[name][theme].raw];
+    assert.equal(shown("TEXT_DEFAULT", "darker"), "#aabbcc");
+    assert.equal(shown("TEXT_DEFAULT", "midnight"), "#aabbcc");
+    assert.equal(shown("TEXT_DEFAULT", "light"), "#ff0000");
+    assert.equal(shown("BACKGROUND_BASE_LOWER", "dark"), "#01020380");
+    assert.equal(shown("BACKGROUND_BASE_LOWER", "light"), "#ffffff", "a color the theme does not give stays Discord's");
+    assert.equal(shown("TEXT_LINK", "darker"), "#00ff00", "an unreadable color is ignored; the raw color still changes it");
+    assert.equal("UNKNOWN" in RawColor, false);
+    assert.deepEqual(plain(host.K.discordThemes.status()), { selected: URL_A, active: URL_A, restartNeeded: false, error: null });
+    // What the loader reads for messages: everything that changed, with opacity folded in, and nothing else.
+    assert.deepEqual(JSON.parse(host.disk.get("korg.theme:native")), {
+        TEXT_DEFAULT: ["#aabbccff", "#ff0000ff"], BACKGROUND_BASE_LOWER: ["#01020380", null], TEXT_LINK: ["#00ff00ff", "#00ff00ff"], CONTROL_BRAND: ["#00ff0080", "#00ff0080"],
+    });
+});
+
+test("themes install from a link, apply on the next start, and are refused when they are not themes", async () => {
+    const host = start({ responses: { [URL_A]: JSON.stringify(themeA), "https://example.test/manifest.json": '{"name":"P","main":"index.js"}', "https://example.test/x.js": "module.exports = {}" } });
+    host.publish(5, host.tokens);
+    assert.equal(await host.K.discordThemes.install("https://example.test/manifest.json"), null);
+    assert.equal(await host.K.discordThemes.install("https://example.test/x.js"), null);
+    await assert.rejects(host.K.discordThemes.install("https://example.test/missing.json"), /404/);
+    await assert.rejects(host.K.discordThemes.install("http://example.test/a.json"), /https/);
+    const theme = await host.K.discordThemes.install(URL_A);
+    await host.K.discordThemes.select(theme.id);
+    assert.equal(host.tokens.RawColor.BRAND_500, "#5865f2", "screens already built keep their colors until the next start");
+    assert.equal(host.K.discordThemes.status().restartNeeded, true);
+    assert.equal(JSON.parse(host.disk.get("korg.theme:native")).TEXT_DEFAULT[0], "#aabbccff");
+    const next = start({ disk: host.disk });
+    next.publish(5, next.tokens);
+    assert.equal(next.tokens.RawColor.BRAND_500, "#00ff00");
+    await next.K.discordThemes.remove(URL_A);
+    assert.equal(next.disk.has("korg.theme:native"), false);
+    assert.deepEqual(plain(next.K.discordThemes.list()), []);
+});
+
+test("a theme's picture goes behind the message list, whose own background becomes see-through", () => {
+    const host = start({ disk: saved({ ...themeA, background: { url: "https://example.test/a.png", blur: 3, alpha: 0.75 } }) });
+    const { React, K } = host;
+    host.publish(2, React);
+    host.publish(3, { View: {}, Text: {}, ImageBackground: "ImageBackground", AppRegistry: {} });
+    host.publish(5, host.tokens);
+    const memo = { type: () => React.createElement("Fragment", {}, React.createElement("Chat", { HACK_fixModalInteraction: true, style: "own" }), "label") };
+    host.context.__d((_g, _r, _d, _a, module) => { module.exports = { default: memo }; }, 6);
+    K.metro.paths.set("modules/messages/native/MessagesRenderer.tsx", 6);
+    host.publish(7, { later: true });
+    const shown = memo.type();
+    assert.equal(shown.type, "ImageBackground");
+    assert.deepEqual(plain([shown.props.source, shown.props.blurRadius]), [{ uri: "https://example.test/a.png" }, 3]);
+    const [chat, label] = shown.props.children.props.children;
+    assert.deepEqual(plain(chat.props.style), ["own", { backgroundColor: "#01020340" }]);
+    assert.equal(label, "label");
+});
+
+test("two short starts in a row pause plugins and the theme, and a start that lasts clears the count", async () => {
+    const plugin = { ...Object.fromEntries(saved(themeA)) };
+    const disk = new Map(Object.entries(plugin));
+    const first = start({ disk });
+    first.K.recovery.appStarted();
+    const second = start({ disk });
+    assert.equal(second.K.recovery.active, false);
+    second.K.recovery.appStarted();
+    const third = start({ disk });
+    assert.equal(third.K.recovery.active, true);
+    third.publish(5, third.tokens);
+    assert.equal(third.tokens.RawColor.BRAND_500, "#5865f2");
+    third.K.recovery.appStarted();
+    const fourth = start({ disk });
+    assert.equal(fourth.K.recovery.active, false, "the pause lasts one start");
+    fourth.K.recovery.appStarted();
+    fourth.timers.at(-1).callback();
+    assert.equal(disk.has("korg.recovery:starts"), false);
+});
+
+test("a plugin that ends the app while starting is turned off by name on the next start", async () => {
+    const responses = { [PLUGIN]: "module.exports = { onLoad() { globalThis.ran = (globalThis.ran || 0) + 1; } }" };
+    const host = start({ responses });
+    const { id } = await host.K.plugins.install(PLUGIN);
+    await host.K.plugins.setEnabled(id, true);
+    assert.equal(host.context.ran, 1);
+    assert.equal(host.disk.has("korg.recovery:starting"), false);
+    host.disk.set("korg.recovery:starting", id);
+    const next = start({ disk: host.disk });
+    await next.K.plugins.initialize();
+    assert.equal(next.context.ran, undefined);
+    const [item] = next.K.plugins.list();
+    assert.equal(item.enabled, false);
+    assert.match(item.error, /turned it off/);
+});
+
+test("Vendetta plugins get metro, patcher, storage and utils, and a missing target is noted instead of fatal", async () => {
+    const source = `(function(exports, metro, patcher, plugin) {
+        const target = metro.findByProps("sendThing");
+        plugin.storage.count ??= 0;
+        const undo = [patcher.after("sendThing", target, (args, result) => result + args[0]), patcher.before("gone", undefined, () => {})];
+        plugin.storage.count++;
+        exports.onUnload = () => undo.forEach(stop => stop());
+        return exports;
+    })({}, vendetta.metro, vendetta.patcher, vendetta.plugin);`;
+    const host = start({ responses: { [PLUGIN]: source } });
+    host.publish(2, host.React);
+    const target = { sendThing: value => value };
+    host.publish(8, target);
+    const { id } = await host.K.plugins.install(PLUGIN);
+    await host.K.plugins.setEnabled(id, true);
+    assert.equal(target.sendThing(2), 4);
+    assert.equal(host.K.plugins.list()[0].partial, true);
+    await host.K.plugins.setEnabled(id, false);
+    assert.equal(target.sendThing(2), 2);
+    await settle();
+    assert.ok([...host.disk].some(([key, value]) => key.includes("count") || value.includes('"count":1')));
+});

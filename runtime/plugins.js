@@ -177,11 +177,13 @@
             for (const api of new Set([vendetta, bunny])) {
                 api.plugin = { id: item.id, manifest: item.manifest || { name: item.name, description: item.description }, options: item.options || {}, storage: ownStorage };
             }
+            if (K.recovery) K.recovery.starting(item.id);
             const plugin = evaluate(item, { vendetta, bunny });
             if (typeof plugin.onLoad === "function") await plugin.onLoad();
             item.partial = Boolean(session && session.missing.length);
             active.set(item.id, { plugin, scope });
         } catch (error) { cleanup(scope); if (typeof K.reportError === "function") K.reportError(`Plugin ${item.name} failed to start`, error); throw error; }
+        finally { if (K.recovery) K.recovery.starting(null); }
     }
     async function stop(item) {
         const record = active.get(item.id);
@@ -189,6 +191,18 @@
         active.delete(item.id);
         try { if (typeof record.plugin.onUnload === "function") await record.plugin.onUnload(); }
         finally { cleanup(record.scope); }
+    }
+    async function startEnabled() {
+        for (const item of entries.values()) {
+            if (!item.enabled) continue;
+            try { await start(item); item.error = null; }
+            catch (error) { item.error = message(error); K.log.error(`Plugin ${item.name} failed to start`, error); }
+        }
+    }
+    // Ends recovery: the plugins that were left off start again.
+    async function resume() {
+        await initialize();
+        return serialized(async () => { if (K.recovery) K.recovery.active = false; await startEnabled(); emit(); });
     }
     function initialize() {
         if (initialization) return initialization;
@@ -209,11 +223,12 @@
                 for (const [id, item] of loaded) entries.set(id, item);
                 initialized = true;
                 initializationError = null;
-                for (const item of entries.values()) {
-                    if (!item.enabled) continue;
-                    try { await start(item); }
-                    catch (error) { item.error = message(error); K.log.error(`Plugin ${item.name} failed to start`, error); }
+                const culprit = K.recovery && K.recovery.culprit && entries.get(K.recovery.culprit);
+                if (culprit && culprit.enabled) {
+                    Object.assign(culprit, { enabled: false, error: "Discord closed while this plugin was starting, so Korg turned it off." });
+                    await persist();
                 }
+                if (!(K.recovery && K.recovery.active)) await startEnabled();
                 emit();
                 return snapshot();
             } catch (error) {
@@ -315,5 +330,5 @@
     }
     function subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); }
     function status() { return { initialized, loading: Boolean(initialization), error: initializationError }; }
-    K.plugins = Object.freeze({ initialize, retry: initialize, install, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
+    K.plugins = Object.freeze({ initialize, retry: initialize, resume, install, update, setEnabled, remove, list: snapshot, subscribe, status, getSettings, isActive: id => active.has(id) });
 })(globalThis.__KORG_INTERNAL__);

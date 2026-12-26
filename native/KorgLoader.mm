@@ -506,10 +506,10 @@ static NSString *diagnostics() {
       @"Korg UI: a floating K control, plus a Korg row and section in Discord settings when Discord's settings modules are found (runtime status says which)\n\n"];
   NSDictionary *info = [NSBundle mainBundle].infoDictionary;
   [text appendFormat:@"app: Discord %@ (%@)\n", info[@"CFBundleShortVersionString"] ?: @"?", info[@"CFBundleVersion"] ?: @"?"];
-  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage",
+  for (NSString *key in @[@"constructor", @"identity", @"safe mode", @"start-up guard", @"hook", @"callbacks", @"layout", @"reporter", @"storage", @"message colors",
                           @"resource", @"evaluation", @"runtime", @"runtime status", @"last error"]) {
     id value = state[key];
-    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"])) continue;
+    if (!value && ([key isEqualToString:@"safe mode"] || [key isEqualToString:@"runtime status"] || [key isEqualToString:@"message colors"])) continue;
     [text appendFormat:@"%@: %@\n", key, value ?: @"pending"];
   }
   [text appendFormat:@"\nJavaScript errors: %lu\n", (unsigned long)errors.count];
@@ -871,6 +871,73 @@ void imageAdded(const struct mach_header *, intptr_t) {
   dispatch_async(dispatch_get_main_queue(), ^{ install(); });
 }
 
+// Discord draws messages in native code, which asks DCDThemeColor for each color by name. The runtime saves the selected
+// theme's colors as {"TEXT_DEFAULT": [dark, light]}; here the matching getters are made to return them.
+static NSString *storedText(const char *key) {
+  std::string value;
+  return nativeStorageGet(key, value) ? utf8String(value) : nil;
+}
+static UIColor *colorFromHex(id value) {
+  if (![value isKindOfClass:[NSString class]] || [value length] != 9 || ![value hasPrefix:@"#"]) return nil;
+  unsigned long long bits = 0;
+  NSScanner *scanner = [NSScanner scannerWithString:[value substringFromIndex:1]];
+  if (![scanner scanHexLongLong:&bits] || !scanner.atEnd) return nil;
+  return [UIColor colorWithRed:((bits >> 24) & 255) / 255.0 green:((bits >> 16) & 255) / 255.0
+                          blue:((bits >> 8) & 255) / 255.0 alpha:(bits & 255) / 255.0];
+}
+static SEL getterFor(NSString *name) {
+  NSArray<NSString *> *words = [name.lowercaseString componentsSeparatedByString:@"_"];
+  NSMutableString *getter = [words.firstObject mutableCopy];
+  for (NSUInteger index = 1; index < words.count; ++index) [getter appendString:words[index].capitalizedString];
+  return NSSelectorFromString(getter);
+}
+static bool returns(Method method, unsigned arguments, char type) {
+  if (!method || method_getNumberOfArguments(method) != arguments) return false;
+  char *found = method_copyReturnType(method);
+  bool same = found && (found[0] == type || (type == 'q' && found[0] == 'Q'));
+  free(found);
+  return same;
+}
+static void colorMessages() {
+  NSString *text = storedText("korg.theme:native");
+  // The runtime leaves the theme off after two short starts in a row; follow it.
+  if (!text || [storedText("korg.recovery:starts") integerValue] >= 2) { report(@"message colors", @"No theme"); return; }
+  NSDictionary *colors = [NSJSONSerialization JSONObjectWithData:[text dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+  Class palette = objc_lookUpClass("DCDThemeColor"), manager = objc_lookUpClass("DCDThemeManager");
+  SEL current = sel_registerName("theme"), named = sel_registerName("themeFromString:");
+  Method currentMethod = manager ? class_getClassMethod(manager, current) : nullptr;
+  Method namedMethod = manager ? class_getClassMethod(manager, named) : nullptr;
+  if (![colors isKindOfClass:[NSDictionary class]] || !palette || !returns(currentMethod, 2, 'q') || !returns(namedMethod, 3, 'q')) {
+    report(@"message colors", @"Refused: this version of Discord keeps its colors differently");
+    return;
+  }
+  auto currentTheme = reinterpret_cast<NSInteger (*)(id, SEL)>(method_getImplementation(currentMethod));
+  auto themeNamed = reinterpret_cast<NSInteger (*)(id, SEL, id)>(method_getImplementation(namedMethod));
+  // Asked for on first use: this runs before Discord's own start-up code has.
+  bool (^isLight)(void) = ^bool {
+    static NSInteger light;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ light = themeNamed(manager, named, @"light"); });
+    return currentTheme(manager, current) == light;
+  };
+  unsigned changed = 0;
+  for (NSString *name in colors) {
+    NSArray *pair = colors[name];
+    if (![pair isKindOfClass:[NSArray class]] || pair.count != 2) continue;
+    UIColor *darkColor = colorFromHex(pair[0]), *lightColor = colorFromHex(pair[1]);
+    SEL getter = getterFor(name);
+    Method method = class_getClassMethod(palette, getter);
+    if ((!darkColor && !lightColor) || !returns(method, 2, '@')) continue;
+    auto original = reinterpret_cast<id (*)(id, SEL)>(method_getImplementation(method));
+    method_setImplementation(method, imp_implementationWithBlock(^id(id self) {
+      UIColor *color = isLight() ? lightColor : darkColor;
+      return color ?: original(self, getter);
+    }));
+    ++changed;
+  }
+  report(@"message colors", [NSString stringWithFormat:@"%u changed by the theme", changed]);
+}
+
 __attribute__((constructor)) void start() {
   @autoreleasepool {
     diagnosticLock = [NSLock new];
@@ -931,6 +998,10 @@ __attribute__((constructor)) void start() {
           }];
       showControl(0);
     });
+    if (!safeMode) {
+      Crumb crumb(@"coloring messages");
+      colorMessages();
+    }
     install();
     guardStartup();
     _dyld_register_func_for_add_image(&imageAdded);

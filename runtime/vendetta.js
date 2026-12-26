@@ -185,8 +185,12 @@
         const module = tokens();
         if (!module || !module.default) return undefined;
         // Discord renamed `meta` to `internal`; plugins still ask for `meta`.
-        if (!module.default.meta) { try { module.default.meta = module.default.internal; } catch { /* Read `internal` instead. */ } }
-        return module.default.meta || module.default.internal;
+        // They also resolve colors that no longer exist, which Discord's own function throws on.
+        if (!module.default.meta) {
+            const internal = module.default.internal;
+            module.default.meta = { ...internal, resolveSemanticColor: (theme, color) => color === undefined ? "#B5BAC1" : internal.resolveSemanticColor(theme, color) };
+        }
+        return module.default.meta;
     }
     function createThemedStyleSheet(sheet) {
         const flatten = reactNative().StyleSheet.flatten;
@@ -517,6 +521,15 @@
             installPlugin: async (source, enabled = true) => { const item = await K.plugins.install(source, { kind: "manifest" }); if (enabled) await K.plugins.setEnabled(item.id, true); },
             startPlugin: id => K.plugins.setEnabled(pluginId(id), true), stopPlugin: id => K.plugins.setEnabled(pluginId(id), false),
             removePlugin: id => K.plugins.remove(pluginId(id)), getSettings: id => K.plugins.getSettings(pluginId(id)),
+        },
+        themes: {
+            get themes() { return Object.fromEntries(K.discordThemes.list().map(theme => [theme.id, { id: theme.id, selected: theme.selected, data: K.discordThemes.get(theme.id).data }])); },
+            getCurrentTheme: () => { const theme = K.discordThemes.list().find(item => item.selected); return theme ? { id: theme.id, selected: true, data: K.discordThemes.get(theme.id).data } : null; },
+            fetchTheme: id => K.discordThemes.install(id),
+            installTheme: id => K.discordThemes.install(id),
+            selectTheme: id => K.discordThemes.select(id === "default" ? null : id),
+            removeTheme: id => K.discordThemes.remove(id),
+            updateThemes: () => Promise.all(K.discordThemes.list().map(theme => K.discordThemes.install(theme.id))),
         },
         commands: { registerCommand: command => registerCommand(command) },
         storage: {

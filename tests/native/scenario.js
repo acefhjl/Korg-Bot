@@ -310,7 +310,7 @@
         press("K");
         check(find(node => node.host === "Modal") !== null, "pressing K opens the settings modal");
         check(find(node => node.host === "Text" && textOf(node) === "Korg") !== null, "the settings screen shows its title");
-        check(pressableWithText("Add plugin") !== null, "the plugin install button is there");
+        check(pressableWithText("Add") !== null, "the plugin install button is there");
         check(["Discord✓", "Graphite", "Ember", "Glacier", "Orchard", "Plum", "Paper"].every(name => pressableWithText(name) !== null), "all palettes are listed");
 
         // 3. Choosing a palette persists through the loader's native storage and re-renders.

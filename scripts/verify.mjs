@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, "dist");
-const names = ["core.js", "metro.js", "patcher.js", "storage.js", "compat.js", "vendetta.js", "themes.js", "plugins.js", "ui.js", "start.js"];
+const names = ["core.js", "metro.js", "patcher.js", "storage.js", "recovery.js", "compat.js", "vendetta.js", "themes.js", "discord-theme.js", "plugins.js", "ui.js", "start.js"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const manifest = JSON.parse(await readFile(path.join(dist, "manifest.json"), "utf8"));
 assert.equal(manifest.name, "KorgOriginalRuntime");

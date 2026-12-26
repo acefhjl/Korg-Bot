@@ -259,7 +259,7 @@
     async function perform(callback, done = "") {
         if (state.busy) return;
         update({ busy: true, notice: "Working…", failed: false });
-        try { await callback(); update({ notice: done }); }
+        try { await callback(); update({ notice: typeof done === "function" ? done() : done }); }
         catch (error) { update({ notice: String(error && error.message || error), failed: true }); }
         finally { update({ busy: false, plugins: K.plugins.list() }); }
     }
@@ -312,7 +312,8 @@
             React.createElement(View, { style: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center" } },
                 React.createElement(pressable(), { style: { flex: 1, marginRight: 12 }, accessibilityRole: "button", onPress: () => update({ openPlugin: state.openPlugin === item.id ? null : item.id, removing: null }) },
                     React.createElement(Text, null, item.name),
-                    React.createElement(Text, { muted: true }, item.description || (item.enabled ? "On" : "Off"))),
+                    React.createElement(Text, { muted: true }, item.description || (item.enabled ? "On" : "Off")),
+                    item.partial && item.active ? React.createElement(Text, { muted: true, style: { color: "#F0B232" } }, "Parts of this plugin don't work with this version of Discord.") : null),
                 Native.Switch ? React.createElement(Native.Switch, { value: Boolean(item.enabled), disabled: state.busy, onValueChange: toggle, accessibilityLabel: item.name, trackColor: { true: palette.accent } })
                     : React.createElement(Button, { title: item.enabled ? "Turn off" : "Turn on", onPress: toggle })),
             item.error ? React.createElement(Text, { muted: true, style: { color: "#F2555A", paddingHorizontal: 16, paddingBottom: 10 } }, item.error) : null,
@@ -346,30 +347,45 @@
         const pluginStatus = K.plugins.status ? K.plugins.status() : {};
         const themeStatus = K.themes.status ? K.themes.status() : {};
         const loadError = pluginStatus.error || themeStatus.error;
+        const themes = K.discordThemes ? K.discordThemes.list() : [];
+        const themeState = K.discordThemes ? K.discordThemes.status() : {};
+        const paused = K.recovery && K.recovery.active;
         const pluginSettings = current.settingsId && K.plugins.getSettings(current.settingsId);
         if (pluginSettings) return React.createElement(View, { style: { flex: 1 } },
             React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
             typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)));
         const add = () => perform(async () => {
             const source = pluginSource(state.url);
-            await K.plugins.install(source.url, { kind: source.kind });
-            update({ url: "" });
-        }, "Plugin added. Turn it on with its switch.");
+            // Themes and plugins share the box: a JSON file that holds colors is a theme.
+            const theme = source.url.endsWith("/") || !K.discordThemes ? null : await K.discordThemes.install(source.url);
+            if (theme) await K.discordThemes.select(theme.id);
+            else await K.plugins.install(source.url, { kind: source.kind });
+            update({ url: "", added: theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch." });
+        }, () => state.added);
         return React.createElement(Native.ScrollView || View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
             loadError ? React.createElement(Section, { title: "Something went wrong", note: String(loadError) },
                 React.createElement(Row, { title: "Your saved settings didn't load. Try again", onPress: () => perform(retry) })) : null,
+            paused ? React.createElement(Section, { title: "Plugins and theme are paused", note: "Discord closed soon after opening twice in a row, so Korg left them off this time. Turn off anything you added recently before you continue." },
+                React.createElement(Row, { title: "Turn plugins back on", onPress: () => perform(() => K.plugins.resume()) })) : null,
             React.createElement(Section, { title: "Plugins" },
                 current.plugins.length ? current.plugins.map(item => React.createElement(PluginRow, { key: item.id, item }))
                     : React.createElement(Text, { muted: true, style: { padding: 16 } }, "You don't have any plugins yet.")),
-            React.createElement(Section, { title: "Add a plugin", note: "A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
+            K.discordThemes && themes.length ? React.createElement(Section, { title: "Themes", note: themeState.error ? `The theme couldn't be used: ${themeState.error}` : themeState.restartNeeded ? "Close Discord and open it again to see the change." : null },
+                React.createElement(Row, { key: "none", title: "Discord's own colors", selected: !themeState.selected, mark: themeState.selected ? "" : "✓", onPress: () => perform(() => K.discordThemes.select(null)) }),
+                themes.map(theme => React.createElement(Row, { key: theme.id, title: theme.name, selected: theme.selected, mark: theme.selected ? "✓" : "", onPress: () => perform(() => K.discordThemes.select(theme.id)) })),
+                themeState.selected ? React.createElement(Row, { key: "remove", danger: true, title: state.removing === themeState.selected ? "Tap again to remove" : "Remove the selected theme", onPress: () => {
+                    if (state.removing !== themeState.selected) { update({ removing: themeState.selected }); return undefined; }
+                    return perform(async () => { await K.discordThemes.remove(themeState.selected); update({ removing: null }); });
+                } }) : null) : null,
+            React.createElement(Section, { title: "Add a plugin or theme", note: "Works with Vendetta and Bunny links. A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
                 Native.TextInput ? React.createElement(View, { style: { padding: 16 } },
                     React.createElement(Native.TextInput, { value: current.url, editable: !current.busy, onChangeText: url => { if (!state.busy) update({ url }); },
-                        placeholder: "Paste a plugin link", placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false, keyboardType: "url", accessibilityLabel: "Plugin link",
+                        placeholder: "Paste a link", placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false, keyboardType: "url", accessibilityLabel: "Plugin or theme link",
                         style: { color: palette.text, backgroundColor: palette.background, borderRadius: 12, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 12 } }),
-                    React.createElement(Button, { title: "Add plugin", disabled: !current.url.trim(), onPress: add }),
+                    React.createElement(Button, { title: "Add", disabled: !current.url.trim(), onPress: add }),
                     current.notice ? React.createElement(Text, { muted: true, style: { marginTop: 10, ...(current.failed ? { color: "#F2555A" } : null) } }, current.notice) : null)
                     : React.createElement(Text, { muted: true, style: { padding: 16 } }, "Plugins can't be added in this version of Discord.")),
-            React.createElement(Section, { title: "Korg's color", note: "Changes this page and the K button. Discord itself keeps its own colors." },
+            React.createElement(Section, { title: "Korg's color", note: "Changes this page and the K button. To recolor Discord itself, add a theme above." },
                 Object.keys(K.themes.palettes).map(name => React.createElement(Row, { key: name, title: name[0].toUpperCase() + name.slice(1), dot: K.themes.palettes[name].accent,
                     selected: name === current.theme, mark: name === current.theme ? "✓" : "", onPress: () => perform(() => K.themes.select(name)) }))),
             canOpenDiagnostics ? React.createElement(Section, { title: "Help", note: "Shows technical details you can copy when something isn't working." },
@@ -541,6 +557,7 @@
     function hostReady() {
         if (preferencesRequested || !K.plugins || !K.themes) return;
         preferencesRequested = true;
+        if (K.recovery) K.recovery.appStarted();
         backendWasAvailable = Boolean(K.storage && K.storage.status === "persistent");
         retry().catch(() => {});
     }
@@ -604,6 +621,7 @@
         if (!subscriptions && K.plugins && K.themes) {
             subscriptions = true;
             K.plugins.subscribe(plugins => update({ plugins }));
+            if (K.discordThemes) K.discordThemes.subscribe(() => update({}));
             if (typeof K.themes.subscribe === "function") K.themes.subscribe((palette, theme) => notifyTheme(palette, theme));
         }
         // At boot this finds nothing and costs nothing; when called later it looks for anything still missing.

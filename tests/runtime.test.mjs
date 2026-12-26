@@ -596,7 +596,7 @@ test("Korg adds a row and a section to Discord's data-driven settings, and its r
         if (node.props.title) labels.push(node.props.title);
         visit(node.props.children);
     })(drawn);
-    assert.ok(labels.includes("Add plugin"), "the page shows the plugin installer");
+    assert.ok(labels.includes("Add"), "the page shows the plugin installer");
     assert.ok(labels.includes("Ember"), "the page shows the palettes");
     // A page that cannot be drawn says so instead of leaving an empty screen.
     const guard = new page.props.children.type(page.props.children.props);

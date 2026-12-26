@@ -27,7 +27,7 @@ Python packaging requires Python 3.11+. These are the verification commands; the
 
 The local build produces:
 
-- `dist/korg.js`: the nine original runtime modules in a fixed order, syntax-checked as JavaScript.
+- `dist/korg.js`: the twelve runtime modules in a fixed order, syntax-checked as JavaScript.
 - `dist/manifest.json`: `KorgOriginalRuntime` identity, per-source SHA-256 hashes, `plugins: []`, and `dependencies: []`.
 
 No Rain source, upstream lockfile, plugin implementation, runtime library, or Hermes compiler is downloaded. The verifier checks that the output exactly matches the hashed local inputs. These checks establish build contents, not iPhone behavior.
@@ -120,3 +120,9 @@ If the host opens, disable or remove a failing plugin in Korg settings. If it ca
 New original Korg files are MIT-0 with no attribution condition; the [license](../LICENSE) is retained. Historical Rain/MPL-2.0, RainTweak/OSL-3.0, and ElleKit/BSD-3-Clause artifacts keep their obligations. Host software and subsequently downloaded plugins keep their own rights and notices. Read [NOTICE.md](../NOTICE.md) before redistributing an artifact.
 
 This is independently authored replacement work after prior source review, not a formal clean-room certification or provable “100% unique” implementation. Discord's [terms](https://discord.com/terms) restrict unauthorized modifications. Signing, notifications, extensions, and other host services can impose additional installation limits; no official support or App Store approval is implied.
+
+## Themes and recovery
+
+The same box accepts a Vendetta/Bunny theme link (formats 1 to 3). A theme takes effect the next time Discord opens: the runtime changes Discord's JavaScript color tables as they load, and the loader makes the matching native `DCDThemeColor` getters return the same colors, because messages are drawn natively. Color names that newer Discord versions replaced are mapped to their successors. A background picture is shown behind the message list.
+
+If Discord closes within ten seconds of opening twice in a row, the next start leaves plugins and the theme off and the Korg page says so. A plugin that was starting when the app ended is turned off by name.
