@@ -160,9 +160,9 @@
             }
             return createElement(type, props, ...children);
         },
-        useState() {
+        useState(initial) {
             if (globalThis.__throwKorgOverlay) throw new Error("overlay render probe");
-            return useState();
+            return useState(initial);
         },
         useEffect,
     };
@@ -310,7 +310,10 @@
         press("K");
         check(find(node => node.host === "Modal") !== null, "pressing K opens the settings modal");
         check(find(node => node.host === "Text" && textOf(node) === "Korg") !== null, "the settings screen shows its title");
-        check(pressableWithText("Add") !== null, "the plugin install button is there");
+        press("PluginsNone added›");
+        check(pressableWithText("Add") !== null, "the plugins page has the install button");
+        press("‹");
+        press("Korg's color›");
         check(["Discord✓", "Graphite", "Ember", "Glacier", "Orchard", "Plum", "Paper"].every(name => pressableWithText(name) !== null), "all palettes are listed");
 
         // 3. Choosing a palette persists through the loader's native storage and re-renders.
