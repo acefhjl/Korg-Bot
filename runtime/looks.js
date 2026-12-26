@@ -1,7 +1,7 @@
 (function (K) {
     "use strict";
-    // Icon packs and fonts. Both take effect on the next start: icons are swapped where React Native turns an asset into a
-    // picture's address, and fonts by the loader, which has to replace them before any text is drawn.
+    // Icon packs and fonts. Icons are swapped where React Native turns an asset into a picture's address. Fonts take effect
+    // on the next start: the loader has to replace them before any text is drawn.
     const bridge = globalThis.__KORG_NATIVE__;
     const native = bridge && typeof bridge.storage === "function" ? bridge.storage : null;
     const listeners = new Set();
@@ -25,7 +25,7 @@
     // ---- Icon packs -------------------------------------------------------------------------------------------------
     let icons = read(ICONS);
     if (!icons || !Array.isArray(icons.files) || typeof icons.load !== "string") icons = null;
-    const shownIcons = icons && !(K.recovery && K.recovery.active) ? icons : null;
+    let attached = false;
     // A pack is a folder of pictures laid out like Discord's own assets. Its file list says which icons it has, so the
     // rest keep Discord's pictures.
     const githubFolder = load => /^https:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?([^/]+)\/(.+?)\/?$/.exec(load);
@@ -37,35 +37,63 @@
         }));
     }
     async function selectIcons(pack) {
-        if (!pack) { save(ICONS, null); icons = null; emit(); return; }
-        const [, repository, branch, folder] = githubFolder(pack.load);
-        const { tree } = await getJSON(`https://api.github.com/repos/${repository}/git/trees/${branch}:${folder.split("/").map(encodeURIComponent).join("/")}?recursive=1`);
-        const ending = `${pack.suffix}.png`;
-        const files = (Array.isArray(tree) ? tree : []).filter(file => file.type === "blob" && file.path.endsWith(ending)).map(file => file.path.slice(0, -ending.length));
+        if (!pack) { save(ICONS, null); useIcons(null); return; }
+        const files = K.iconList(pack.load) || await listFiles(pack);
         if (!files.length) throw new Error("This icon pack is empty");
         const next = { id: pack.id, name: pack.name, load: pack.load, suffix: pack.suffix, files };
         save(ICONS, next);
+        useIcons(next);
+    }
+    function useIcons(next) {
         icons = next;
+        fileSet = null;
+        swapped = 0;
+        loading = "";
         emit();
     }
-    if (shownIcons) {
-        const files = new Set(shownIcons.files);
-        const transform = resolver => {
-            const asset = resolver && resolver.asset;
-            if (!asset || asset.type !== "png" || typeof asset.httpServerLocation !== "string") return null;
-            const file = `${asset.httpServerLocation.replace(/^\/?assets\//, "")}/${asset.name}`;
-            if (!files.has(file)) return null;
-            return { __packager_asset: true, uri: `${shownIcons.load}${file.split("/").map(encodeURIComponent).join("/")}${shownIcons.suffix}.png`, width: asset.width, height: asset.height, scale: 1 };
-        };
-        const stop = K.metro.subscribe(exports => {
-            let resolve;
-            for (const candidate of [exports, exports && typeof exports === "object" && !K.metro.claimsEverything(exports) ? exports.default : null]) {
-                if (typeof candidate === "function" && typeof candidate.addCustomSourceTransformer === "function") resolve = candidate;
-            }
-            if (!resolve) return;
-            resolve.addCustomSourceTransformer(transform);
-            Promise.resolve().then(() => stop());
-        });
+    async function listFiles(pack) {
+        const [, repository, branch, folder] = githubFolder(pack.load);
+        const { tree } = await getJSON(`https://api.github.com/repos/${repository}/git/trees/${branch}:${folder.split("/").map(encodeURIComponent).join("/")}?recursive=1`);
+        const ending = `${pack.suffix}.png`;
+        return (Array.isArray(tree) ? tree : []).filter(file => file.type === "blob" && file.path.endsWith(ending)).map(file => file.path.slice(0, -ending.length));
+    }
+    // Pictures are looked up each time they are drawn, so a new choice shows as screens are drawn again.
+    let fileSet = null;
+    let swapped = 0;
+    let loading = "";
+    function transform(resolver) {
+        if (!icons || K.recovery && K.recovery.active) return null;
+        const asset = resolver && resolver.asset;
+        if (!asset || asset.type !== "png" || typeof asset.httpServerLocation !== "string") return null;
+        const file = `${asset.httpServerLocation.replace(/^\/?assets\//, "")}/${asset.name}`;
+        if (!fileSet) fileSet = new Set(icons.files);
+        if (!fileSet.has(file)) return null;
+        const uri = `${icons.load}${file.split("/").map(encodeURIComponent).join("/")}${icons.suffix}.png`;
+        swapped += 1;
+        if (!loading) { loading = "not tried yet"; Promise.resolve().then(() => tryPicture(uri)); }
+        return { uri, width: asset.width, height: asset.height, scale: 1 };
+    }
+    // Loads one swapped picture on purpose, so the diagnostics can tell a pack that isn't used from one that can't load.
+    async function tryPicture(uri) {
+        try {
+            const { Image } = K.metro.common.ReactNative;
+            loading = await Image.prefetch(uri) ? "loads" : "did not load";
+        } catch (error) { loading = `failed: ${String(error && error.message || error)}`; }
+        if (K.reportStatus) K.reportStatus();
+    }
+    const stop = K.metro.subscribe(exports => {
+        let resolve;
+        for (const candidate of [exports, exports && typeof exports === "object" && !K.metro.claimsEverything(exports) ? exports.default : null]) {
+            if (typeof candidate === "function" && typeof candidate.addCustomSourceTransformer === "function") resolve = candidate;
+        }
+        if (!resolve || attached) return;
+        attached = true;
+        resolve.addCustomSourceTransformer(transform);
+        Promise.resolve().then(() => stop());
+    });
+    function describe() {
+        if (!icons) return "Icons: Discord's own";
+        return `Icons: ${icons.name}, ${icons.files.length} pictures; ${attached ? swapped ? "in use" : "none drawn yet" : "Discord's picture lookup not found"}; test picture ${loading || "not tried yet"}`;
     }
 
     // ---- Fonts ------------------------------------------------------------------------------------------------------
@@ -134,9 +162,9 @@
     }
 
     K.looks = {
-        iconPacks, selectIcons, fonts: () => FONTS, parseFont, selectFont,
+        iconPacks, selectIcons, describe, fonts: () => FONTS, parseFont, selectFont,
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         status: () => ({ icons: icons && icons.name, font: font && font.name,
-            restartNeeded: !(K.recovery && K.recovery.active) && ((icons && icons.id) !== (shownIcons && shownIcons.id) || fontVersion() !== shownFont) }),
+            restartNeeded: !(K.recovery && K.recovery.active) && fontVersion() !== shownFont }),
     };
 })(globalThis.__KORG_INTERNAL__);

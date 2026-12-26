@@ -281,6 +281,7 @@
         const lines = [`Metro: hooks __d=${metro.hooks.__d ? "yes" : "no"} __r=${metro.hooks.__r ? "yes" : "no"}, modules seen ${bucket(metro.moduleCount)}${metro.error ? `, Metro error: ${metro.error}` : ""}`];
         if (K.ui && typeof K.ui.describe === "function") { try { lines.push(...K.ui.describe()); } catch (error) { lines.push(`UI status unavailable: ${String(error && error.message || error)}`); } }
         else lines.push("UI: not loaded");
+        if (K.looks) lines.push(K.looks.describe());
         lines.push(`Storage: ${snapshot.storage}`);
         lines.push(`Errors recorded by Korg: ${snapshot.errors}`);
         return lines.join("\n");

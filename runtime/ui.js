@@ -435,7 +435,7 @@
         const looks = K.looks.status();
         const icons = kind === "icons";
         const selected = icons ? looks.icons : looks.font;
-        const choose = item => perform(() => icons ? K.looks.selectIcons(item) : K.looks.selectFont(item), "Close Discord and open it again to see the change.");
+        const choose = item => perform(() => icons ? K.looks.selectIcons(item) : K.looks.selectFont(item), icons ? "Icons change as you move around Discord. To change the ones already on screen, close Discord and open it again." : "Close Discord and open it again to see the change.");
         const rows = [null, ...(items || [])];
         if (selected && items && !items.some(item => item.name === selected)) rows.splice(1, 0, { name: selected, added: true });
         return React.createElement(Native.ScrollView || Native.View, Native.ScrollView ? { showsVerticalScrollIndicator: false } : null,

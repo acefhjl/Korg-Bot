@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { test } from "node:test";
 
-const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "looks", "builtins", "plugins", "catalog", "devtools"];
+const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "icon-lists", "looks", "builtins", "plugins", "catalog", "devtools"];
 const sources = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(new URL(`../runtime/${name}.js`, import.meta.url), "utf8")])));
 const plain = value => JSON.parse(JSON.stringify(value));
 const STATE = "korg:korg.discord.themes:state";
@@ -183,7 +183,7 @@ test("the catalog lists usable entries, working ones first, and tries again afte
     assert.deepEqual(plain(K.catalog.search(items, "bo COUNTS").map(item => item.name)), ["Good"]);
 });
 
-test("an icon pack replaces only the icons it has, from the next start", async () => {
+test("an icon pack replaces only the icons it has, at once and after a restart", async () => {
     const responses = {
         "https://raw.githubusercontent.com/nexpid/ThemesPlus/main/iconpacks/list.json": JSON.stringify({ list: [
             { id: "p", name: "Pack", load: "https://raw.githubusercontent.com/me/icons/main/Packs/One/", suffix: "@2x", credits: { authors: [{ name: "Ann" }] } }, { id: "x", name: "Elsewhere", load: "https://example.test/x/" }] }),
@@ -192,16 +192,23 @@ test("an icon pack replaces only the icons it has, from the next start", async (
     const host = start({ responses });
     const packs = await host.K.looks.iconPacks();
     assert.deepEqual(plain(packs.map(pack => pack.name)), ["Pack"]);
-    await host.K.looks.selectIcons(packs[0]);
-    assert.equal(host.K.looks.status().restartNeeded, true);
-    const next = start({ disk: host.disk });
     let transform;
     const resolve = Object.assign(() => {}, { addCustomSourceTransformer(callback) { transform = callback; } });
-    next.publish(80, { default: resolve });
     const asset = { type: "png", httpServerLocation: "/assets/images/native", name: "ic a", width: 24, height: 20 };
-    assert.deepEqual(plain(transform({ asset })), { __packager_asset: true, uri: "https://raw.githubusercontent.com/me/icons/main/Packs/One/images/native/ic%20a@2x.png", width: 24, height: 20, scale: 1 });
+    host.publish(80, { default: resolve });
+    assert.equal(transform({ asset }), null);
+    await host.K.looks.selectIcons(packs[0]);
+    assert.ok(transform({ asset }).uri.startsWith(packs[0].load));
+    const next = start({ disk: host.disk });
+    next.publish(80, { default: resolve });
+    assert.match(next.K.looks.describe(), /none drawn yet/);
+    assert.deepEqual(plain(transform({ asset })), { uri: "https://raw.githubusercontent.com/me/icons/main/Packs/One/images/native/ic%20a@2x.png", width: 24, height: 20, scale: 1 });
     assert.equal(transform({ asset: { ...asset, name: "other" } }), null);
-    assert.equal(next.K.looks.status().restartNeeded, false);
+    assert.match(next.K.looks.describe(), /^Icons: Pack, 1 pictures; in use/);
+    const plumpy = "https://raw.githubusercontent.com/Rairof/discord-iconpacks/main/Packs/Plumpy/";
+    await next.K.looks.selectIcons({ id: "k", name: "Known", load: plumpy, suffix: "" });
+    const bell = { ...asset, httpServerLocation: "/assets/design/components/Icon/native/redesign/generated/images", name: "BellIcon" };
+    assert.equal(transform({ asset: bell }).uri, `${plumpy}design/components/Icon/native/redesign/generated/images/BellIcon.png`, "a known pack needs no file list from GitHub");
     await next.K.looks.selectIcons(null);
     assert.equal(next.disk.has("korg.icons:selected"), false);
 });

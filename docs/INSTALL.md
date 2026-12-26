@@ -129,7 +129,7 @@ If Discord closes within ten seconds of opening twice in a row, the next start l
 
 ## Icon packs, fonts, built-in switches and developer tools
 
-Icon packs come from the [ThemesPlus list](https://github.com/nexpid/ThemesPlus) (packs hosted on GitHub) and are applied through React Native's own source transformer; icons a pack lacks stay Discord's. Fonts are downloaded once, saved, and returned by the loader from `+[UIFont fontWithName:size:]`. Both take effect the next time Discord opens.
+Icon packs come from the [ThemesPlus list](https://github.com/nexpid/ThemesPlus) (packs hosted on GitHub) and are applied through React Native's own source transformer; icons a pack lacks stay Discord's. Fonts are downloaded once, saved, and returned by the loader from `+[UIFont fontWithName:size:]`. Both take effect the next time Discord opens. A new pack shows as you move around; restart Discord to change icons already on screen. The file lists of the known packs are built in (`runtime/icon-lists.js`), because GitHub limits how often one address may ask for them. Korg's diagnostics have an `Icons:` line that says whether the pack is in use and whether its pictures load.
 
 The built-in switches live in `runtime/builtins.js`. Block tracking is on by default: requests to `/science`, `/metrics` and `/metrics/v2` are answered locally and Sentry's JavaScript client is disabled. The native crash reporter is not changed.
 
