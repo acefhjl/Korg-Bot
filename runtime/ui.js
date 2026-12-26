@@ -335,7 +335,60 @@
         const folder = last !== undefined && !last.includes(".") && path === url;
         return { url: folder && last ? `${url}/` : url, kind: folder || /\.json$/i.test(path) ? "manifest" : "bundle" };
     }
-    function close() { if (!state.busy) update({ visible: false, settingsId: null }); }
+    async function addFrom(link) {
+        const source = pluginSource(link);
+        // Themes and plugins share the box: a JSON file that holds colors is a theme.
+        const theme = source.url.endsWith("/") || !K.discordThemes ? null : await K.discordThemes.install(source.url);
+        if (theme) await K.discordThemes.select(theme.id);
+        else await K.plugins.install(source.url, { kind: source.kind });
+        return theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch.";
+    }
+    // ---- The community lists ----------------------------------------------------------------------------------------
+    const PAGE = 30;
+    function browse(kind) {
+        update({ catalog: { kind, items: null, error: null, query: "", shown: PAGE }, notice: null, failed: false });
+        const show = change => { if (state.catalog && state.catalog.kind === kind) update({ catalog: { ...state.catalog, ...change } }); };
+        K.catalog.load(kind).then(items => show({ items }), error => show({ error: String(error && error.message || error) }));
+    }
+    function CatalogRow({ item, kind, installed }) {
+        const palette = colors();
+        const add = () => perform(async () => {
+            if (kind === "plugins") { const source = pluginSource(item.url); await K.plugins.install(source.url, { kind: source.kind }); return; }
+            const theme = await K.discordThemes.install(item.url);
+            if (!theme) throw new Error("That link no longer holds a theme.");
+            await K.discordThemes.select(theme.id);
+        }, kind === "plugins" ? `${item.name} was added. Go back and turn it on with its switch.` : `${item.name} was added. Close Discord and open it again to see it.`);
+        const caution = item.warning || (item.status === "broken" ? "The list says this one is broken." : "");
+        return React.createElement(Native.View, { style: { paddingHorizontal: 16, paddingVertical: 12, flexDirection: "row", alignItems: "center" } },
+            React.createElement(Native.View, { style: { flex: 1, marginRight: 12 } },
+                React.createElement(Text, null, item.name),
+                item.authors ? React.createElement(Text, { muted: true }, `by ${item.authors}`) : null,
+                item.description ? React.createElement(Text, { muted: true }, item.description) : null,
+                caution ? React.createElement(Text, { muted: true, style: { color: "#F0B232" } }, caution) : null),
+            installed ? React.createElement(Native.Text, { style: { color: palette.muted, fontSize: 15 } }, "Added") : React.createElement(Button, { title: "Add", onPress: add }));
+    }
+    function Catalog() {
+        const palette = colors();
+        const { kind, items, error, query, shown } = state.catalog;
+        const change = next => update({ catalog: { ...state.catalog, ...next } });
+        const found = items ? K.catalog.search(items, query) : [];
+        const sources = new Set(kind === "plugins" ? state.plugins.flatMap(item => [item.id, item.url]) : K.discordThemes.list().map(theme => theme.id));
+        const has = item => sources.has(item.url) || kind === "plugins" && sources.has(pluginSource(item.url).url);
+        return React.createElement(Native.ScrollView || Native.View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
+            React.createElement(Button, { title: "Back", onPress: () => update({ catalog: null, notice: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
+            Native.TextInput && items ? React.createElement(Native.TextInput, { value: query, onChangeText: text => change({ query: text, shown: PAGE }), placeholder: "Search", placeholderTextColor: palette.muted,
+                autoCapitalize: "none", autoCorrect: false, accessibilityLabel: `Search ${kind}`,
+                style: { color: palette.text, backgroundColor: palette.surface, borderRadius: 12, fontSize: 16, paddingHorizontal: 14, paddingVertical: 12, marginBottom: 16 } }) : null,
+            state.notice ? React.createElement(Text, { style: { marginBottom: 16, ...(state.failed ? { color: "#F2555A" } : null) } }, state.notice) : null,
+            React.createElement(Section, { title: kind === "plugins" ? "Community plugins" : "Community themes",
+                note: kind === "plugins" ? "Other people made these, and Korg hasn't checked them. A plugin can read and change anything in your Discord, so only add ones you trust." : "Other people made these." },
+                error ? React.createElement(Row, { title: `${error}. Try again`, onPress: () => browse(kind) })
+                    : !items ? React.createElement(Text, { muted: true, style: { padding: 16 } }, "Loading…")
+                        : !found.length ? React.createElement(Text, { muted: true, style: { padding: 16 } }, "Nothing matches that search.")
+                            : found.slice(0, shown).map(item => React.createElement(CatalogRow, { key: item.url, item, kind, installed: has(item) })),
+                found.length > shown ? React.createElement(Row, { key: "more", title: "Show more", onPress: () => change({ shown: shown + PAGE }) }) : null));
+    }
+    function close() { if (!state.busy) update({ visible: false, settingsId: null, catalog: null }); }
     function open() { update({ visible: true }); }
     // The settings themselves, shared by the page inside Discord's settings and the sheet the K control opens.
     function SettingsContent() {
@@ -354,13 +407,10 @@
         if (pluginSettings) return React.createElement(View, { style: { flex: 1 } },
             React.createElement(Button, { title: "Back", onPress: () => update({ settingsId: null }), style: { alignSelf: "flex-start", marginBottom: 16 } }),
             typeof pluginSettings === "function" ? React.createElement(pluginSettings) : React.createElement(Text, null, JSON.stringify(pluginSettings)));
+        if (current.catalog && K.catalog) return React.createElement(Catalog);
         const add = () => perform(async () => {
-            const source = pluginSource(state.url);
-            // Themes and plugins share the box: a JSON file that holds colors is a theme.
-            const theme = source.url.endsWith("/") || !K.discordThemes ? null : await K.discordThemes.install(source.url);
-            if (theme) await K.discordThemes.select(theme.id);
-            else await K.plugins.install(source.url, { kind: source.kind });
-            update({ url: "", added: theme ? "Theme added. Close Discord and open it again to see it." : "Plugin added. Turn it on with its switch." });
+            const added = await addFrom(state.url);
+            update({ url: "", added });
         }, () => state.added);
         return React.createElement(Native.ScrollView || View, Native.ScrollView ? { keyboardShouldPersistTaps: "handled", showsVerticalScrollIndicator: false } : null,
             loadError ? React.createElement(Section, { title: "Something went wrong", note: String(loadError) },
@@ -377,7 +427,10 @@
                     if (state.removing !== themeState.selected) { update({ removing: themeState.selected }); return undefined; }
                     return perform(async () => { await K.discordThemes.remove(themeState.selected); update({ removing: null }); });
                 } }) : null) : null,
-            React.createElement(Section, { title: "Add a plugin or theme", note: "Works with Vendetta and Bunny links. A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
+            K.catalog ? React.createElement(Section, { title: "Find more" },
+                React.createElement(Row, { title: "Browse plugins", mark: "›", onPress: () => browse("plugins") }),
+                K.discordThemes ? React.createElement(Row, { title: "Browse themes", mark: "›", onPress: () => browse("themes") }) : null) : null,
+            React.createElement(Section, { title: "Add from a link", note: "Works with Vendetta and Bunny links. A plugin can read and change anything in your Discord, so only add ones you trust. New plugins start turned off." },
                 Native.TextInput ? React.createElement(View, { style: { padding: 16 } },
                     React.createElement(Native.TextInput, { value: current.url, editable: !current.busy, onChangeText: url => { if (!state.busy) update({ url }); },
                         placeholder: "Paste a link", placeholderTextColor: palette.muted, autoCapitalize: "none", autoCorrect: false, keyboardType: "url", accessibilityLabel: "Plugin or theme link",

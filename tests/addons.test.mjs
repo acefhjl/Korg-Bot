@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { test } from "node:test";
 
-const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "plugins"];
+const names = ["core", "metro", "patcher", "storage", "recovery", "compat", "vendetta", "themes", "discord-theme", "plugins", "catalog"];
 const sources = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(new URL(`../runtime/${name}.js`, import.meta.url), "utf8")])));
 const plain = value => JSON.parse(JSON.stringify(value));
 const STATE = "korg:korg.discord.themes:state";
@@ -166,4 +166,18 @@ test("Vendetta plugins get metro, patcher, storage and utils, and a missing targ
     assert.equal(target.sendThing(2), 2);
     await settle();
     assert.ok([...host.disk].some(([key, value]) => key.includes("count") || value.includes('"count":1')));
+});
+
+test("the catalog lists usable entries, working ones first, and tries again after a failure", async () => {
+    const list = "https://raw.githubusercontent.com/Purple-EyeZ/Plugins-List/refs/heads/main/src/plugins-data.json";
+    const responses = {};
+    const { K } = start({ responses });
+    await assert.rejects(K.catalog.load("plugins"), /404/);
+    responses[list] = JSON.stringify([
+        { name: "Broken", status: "broken", installUrl: "https://example.test/b/", authors: ["Ann"] }, { name: "Good", status: "working", installUrl: "https://example.test/g/", description: "Counts things", authors: [{ name: "Bo" }] },
+        { name: "Copy", status: "working", installUrl: "https://example.test/g/" }, { name: "Unsafe", installUrl: "http://example.test/" }, null, { name: 5 },
+    ]);
+    const items = await K.catalog.load("plugins");
+    assert.deepEqual(plain(items.map(item => [item.name, item.status, item.authors])), [["Good", "working", "Bo"], ["Broken", "broken", "Ann"]]);
+    assert.deepEqual(plain(K.catalog.search(items, "bo COUNTS").map(item => item.name)), ["Good"]);
 });

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "dist");
-const sourceNames = ["core.js", "metro.js", "patcher.js", "storage.js", "recovery.js", "compat.js", "vendetta.js", "themes.js", "discord-theme.js", "plugins.js", "ui.js", "start.js"];
+const sourceNames = ["core.js", "metro.js", "patcher.js", "storage.js", "recovery.js", "compat.js", "vendetta.js", "themes.js", "discord-theme.js", "plugins.js", "catalog.js", "ui.js", "start.js"];
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const sources = [];
 const sourceHashes = {};
