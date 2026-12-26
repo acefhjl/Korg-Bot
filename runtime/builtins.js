@@ -9,17 +9,24 @@
     const scope = K.patcher.createScope("korg-builtins");
     const parts = {};       // Discord objects found so far, by the names in TARGETS.
     const ownDeletes = new Set();
+    const ownRemovals = new Set();
     const versions = new Map();
     const MARK_DELETED = "\n-# Deleted message";
     const MARK_EDITED = "\n-# Before an edit\n";
 
     const LIST = [
-        { id: "tracking", name: "Block tracking", description: "Stops Discord from sending its usage tracking, performance numbers and error reports.", on: true },
-        { id: "typing", name: "Hide typing", description: "Other people don't see when you're typing." },
-        { id: "deleted", name: "Keep deleted messages", description: "Messages other people delete while Discord is open stay in the chat, marked as deleted." },
-        { id: "edited", name: "Show text from before edits", description: "When someone edits a message while Discord is open, the earlier text stays above it." },
-        { id: "cleanLinks", name: "Clean links you send", description: "Removes tracking codes such as utm_source and igsh from links in your messages." },
-        { id: "trustLinks", name: "Open links without asking", description: "Skips the \"leaving Discord\" question. Links Discord blocks as harmful stay blocked." },
+        { group: "Privacy", id: "tracking", name: "Block tracking", description: "Stops Discord from sending its usage tracking, performance numbers and error reports.", on: true },
+        { group: "Privacy", id: "typing", name: "Hide typing", description: "Other people don't see when you're typing." },
+        { group: "Privacy", id: "cleanLinks", name: "Clean links you send", description: "Removes tracking codes such as utm_source and igsh from links in your messages." },
+        { group: "Messages", id: "deleted", name: "Keep deleted messages", description: "Messages other people delete while Discord is open stay in the chat, marked as deleted." },
+        { group: "Messages", id: "edited", name: "Show text from before edits", description: "When someone edits a message while Discord is open, the earlier text stays above it." },
+        { group: "Messages", id: "quietReplies", name: "Reply without a ping", description: "Replies start with the ping turned off. You can still turn it on for one reply." },
+        { group: "Messages", id: "blocked", name: "Hide blocked people's messages", description: "Leaves them out completely, without the \"blocked message\" line. Open the chat again to see the change." },
+        { group: "People", id: "othersTyping", name: "Hide who is typing", description: "You don't see when other people are typing." },
+        { group: "People", id: "unfriended", name: "Tell me when I lose a friend", description: "Shows a short note when someone stops being your friend while Discord is open." },
+        { group: "Feel", id: "trustLinks", name: "Open links without asking", description: "Skips the \"leaving Discord\" question. Links Discord blocks as harmful stay blocked." },
+        { group: "Feel", id: "superReactions", name: "No super reaction effects", description: "Super reactions still count, but don't fill the screen." },
+        { group: "Feel", id: "vibration", name: "No vibration", description: "Turns off the small taps you feel when you press or swipe in Discord." },
     ];
     let state = {};
     try { state = JSON.parse((native && native("get", KEY)) || "{}") || {}; } catch { state = {}; }
@@ -79,8 +86,29 @@
         Promise.resolve().then(() => parts.dispatcher.dispatch(change)).catch(error => K.log.warn("A deleted message could not be kept", error));
         return true;
     }
+    const isBlocked = message => { try { return Boolean(parts.relationships && message.author && parts.relationships.isBlocked(message.author.id)); } catch { return false; } };
+    function noteLostFriend({ id, type }) {
+        if (ownRemovals.delete(id) || type !== 1 || !isOn("unfriended")) return;
+        let user;
+        try { user = parts.users && parts.users.getUser(id); } catch { /* Someone Discord has no name for. */ }
+        K.vendetta.showToast(`${user && (user.globalName || user.username) || "Someone"} is no longer your friend`);
+    }
     function intercept(action) {
         if (!action || action.korg) return false;
+        switch (action.type) {
+            case "TYPING_START": return isOn("othersTyping");
+            case "BURST_REACTION_EFFECT_PLAY": return isOn("superReactions");
+            case "CREATE_PENDING_REPLY": if (isOn("quietReplies")) action.shouldMention = false; return false;
+            case "RELATIONSHIP_REMOVE": if (action.relationship) noteLostFriend(action.relationship); return false;
+            case "MESSAGE_CREATE": return isOn("blocked") && Boolean(action.message) && isBlocked(action.message);
+            case "LOAD_MESSAGES_SUCCESS":
+                if (isOn("blocked") && Array.isArray(action.messages)) {
+                    const left = action.messages.filter(message => !isBlocked(message));
+                    // An empty page would look like the start of the chat.
+                    if (left.length) action.messages = left;
+                }
+                return false;
+        }
         if (action.type === "MESSAGE_DELETE" && isOn("deleted")) return !action.local && keepDeleted(action.channelId, action.id, action.guildId);
         if (action.type === "MESSAGE_DELETE_BULK" && isOn("deleted") && Array.isArray(action.ids)) {
             const left = action.ids.filter(id => !keepDeleted(action.channelId, id, action.guildId));
@@ -119,6 +147,11 @@
         }],
         messages: [store("MessageStore")],
         users: [store("UserStore")],
+        relationships: [store("RelationshipStore")],
+        friendActions: [value => has(value, "removeRelationship", "addRelationship"), value => {
+            for (const name of ["removeRelationship", "removeFriend", "blockUser"]) if (has(value, name)) scope.before(name, value, args => { ownRemovals.add(args[0]); });
+        }],
+        vibration: [value => has(value, "triggerHapticFeedback"), value => scope.instead("triggerHapticFeedback", value, function (args, original) { return isOn("vibration") ? undefined : original.apply(this, args); })],
         dispatcher: [value => has(value, "dispatch", "addInterceptor", "subscribe"), value => value.addInterceptor(action => { try { return intercept(action); } catch (error) { K.reportError("A built-in plugin failed", error); return false; } })],
     };
     const NAMES = Object.keys(TARGETS);
@@ -126,7 +159,7 @@
     function inspect(exports) {
         if (!exports || typeof exports !== "object" || K.metro.claimsEverything(exports)) return;
         // Discord's web requests are offered twice, as the module itself and as its HTTP object.
-        for (const candidate of [valueOf(exports, "default"), valueOf(exports, "HTTP"), valueOf(exports, "post") || valueOf(exports, "getClient") ? exports : null]) {
+        for (const candidate of [valueOf(exports, "default"), valueOf(exports, "HTTP"), ["post", "getClient", "triggerHapticFeedback"].some(key => valueOf(exports, key)) ? exports : null]) {
             if (!candidate || typeof candidate !== "object" || candidate !== exports && K.metro.claimsEverything(candidate)) continue;
             for (const name of NAMES) {
                 if (parts[name] && name !== "http" || parts[name] === candidate) continue;
@@ -149,6 +182,6 @@
         if (id === "tracking") quietErrors();
         for (const listener of listeners) { try { listener(); } catch (error) { K.log.warn("Built-in listener failed", error); } }
     }
-    K.builtins = { list: () => LIST.map(item => ({ id: item.id, name: item.name, description: item.description, enabled: isOn(item.id) })), set, cleanLinks,
+    K.builtins = { list: () => LIST.map(item => ({ id: item.id, group: item.group, name: item.name, description: item.description, enabled: isOn(item.id) })), set, cleanLinks,
         found: () => NAMES.filter(name => parts[name]), subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
 })(globalThis.__KORG_INTERNAL__);

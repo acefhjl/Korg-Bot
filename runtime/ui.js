@@ -552,13 +552,17 @@
         const palette = colors();
         const View = Native.View;
         const paused = K.recovery && K.recovery.active;
+        const items = K.builtins.list();
+        const line = item => {
+            const toggle = () => perform(() => K.builtins.set(item.id, !item.enabled));
+            return React.createElement(View, { key: item.id, style: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center" } },
+                React.createElement(View, { style: { flex: 1, marginRight: 12 } }, React.createElement(Text, null, item.name), React.createElement(Text, { muted: true }, item.description)),
+                Native.Switch ? React.createElement(Native.Switch, { value: item.enabled, disabled: state.busy || paused, onValueChange: toggle, accessibilityLabel: item.name, trackColor: { true: palette.accent } })
+                    : React.createElement(Button, { title: item.enabled ? "Turn off" : "Turn on", onPress: toggle }));
+        };
         return React.createElement(Scroll, null,
             state.failed ? React.createElement(Notice) : null,
-            React.createElement(Section, null,
-                K.builtins.list().map(item => React.createElement(View, { key: item.id, style: { minHeight: 52, paddingHorizontal: 16, paddingVertical: 10, flexDirection: "row", alignItems: "center" } },
-                    React.createElement(View, { style: { flex: 1, marginRight: 12 } }, React.createElement(Text, null, item.name), React.createElement(Text, { muted: true }, item.description)),
-                    Native.Switch ? React.createElement(Native.Switch, { value: item.enabled, disabled: state.busy || paused, onValueChange: () => perform(() => K.builtins.set(item.id, !item.enabled)), accessibilityLabel: item.name, trackColor: { true: palette.accent } })
-                        : React.createElement(Button, { title: item.enabled ? "Turn off" : "Turn on", onPress: () => perform(() => K.builtins.set(item.id, !item.enabled)) })))));
+            [...new Set(items.map(item => item.group))].map(group => React.createElement(Section, { key: group, title: group }, items.filter(item => item.group === group).map(line))));
     }
     function KorgColor() {
         return React.createElement(Scroll, null,

@@ -437,3 +437,39 @@ test("names Discord moved apart or replaced still answer plugins, and patches re
     assert.equal(typeof api.metro.findByName("Navigator"), "function");
     assert.deepEqual(plain(missing), []);
 });
+
+test("built-in switches for replies, blocked people, typing, effects, vibration and lost friends", () => {
+    const host = start();
+    const { builtins } = host.K;
+    const store = (name, methods) => ({ default: { getName: () => name, addChangeListener() {}, ...methods } });
+    let intercept;
+    let taps = 0;
+    const toasts = [];
+    host.K.vendetta.showToast = text => toasts.push(text);
+    host.publish(20, store("UserStore", { getUser: id => ({ username: `user${id}` }) }));
+    host.publish(21, store("RelationshipStore", { isBlocked: id => id === "bad" }));
+    host.publish(22, { default: { dispatch() {}, addInterceptor(callback) { intercept = callback; }, subscribe() {} } });
+    const friends = { addRelationship() {}, removeRelationship() {}, removeFriend() {}, blockUser() {} };
+    host.publish(23, { default: friends });
+    const haptics = { HapticFeedbackTypes: {}, triggerHapticFeedback() { taps++; } };
+    host.publish(24, haptics);
+    const message = author => ({ author: { id: author } });
+    const run = () => {
+        const reply = { type: "CREATE_PENDING_REPLY", shouldMention: true };
+        const page = { type: "LOAD_MESSAGES_SUCCESS", messages: [message("bad"), message("ok")] };
+        const all = { type: "LOAD_MESSAGES_SUCCESS", messages: [message("bad")] };
+        [reply, page, all].forEach(action => assert.equal(intercept(action), false));
+        intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "7", type: 1 } });
+        intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "8", type: 3 } });
+        haptics.triggerHapticFeedback("tap");
+        return [reply.shouldMention, page.messages.length, all.messages.length, intercept({ type: "TYPING_START" }), intercept({ type: "BURST_REACTION_EFFECT_PLAY" }),
+            intercept({ type: "MESSAGE_CREATE", message: message("bad") }), intercept({ type: "MESSAGE_CREATE", message: message("ok") }), taps, toasts.length];
+    };
+    assert.deepEqual(run(), [true, 2, 1, false, false, false, false, 1, 0], "nothing changes while they are off");
+    for (const id of ["quietReplies", "blocked", "othersTyping", "superReactions", "vibration", "unfriended"]) builtins.set(id, true);
+    assert.deepEqual(run(), [false, 1, 1, true, true, true, false, 1, 1]);
+    assert.deepEqual(toasts, ["user7 is no longer your friend"]);
+    friends.removeFriend("9");
+    intercept({ type: "RELATIONSHIP_REMOVE", relationship: { id: "9", type: 1 } });
+    assert.equal(toasts.length, 1, "a friend you removed yourself needs no note");
+});
